@@ -1,4 +1,4 @@
-import { acceptanceReadiness, attemptsWithoutCandidate, candidateUnproduced, projectBoard, type BoardProjection } from "./board.js";
+import { acceptanceReadiness, attemptsWithoutCandidate, candidateUnproduced, isBlockingReviewSeverity, projectBoard, type BoardProjection } from "./board.js";
 import type { EventLedger } from "./ledger.js";
 import type { RefinerBridge } from "./refiner-bridge.js";
 import { countHumanInterventions, deriveWorkRecord, type RefinerAnalysis } from "./refiner.js";
@@ -321,6 +321,14 @@ export interface OperatorReviewInput extends OperatorWriteOptions {
 /** Record one complete, independent review lifecycle against the current contract revision. */
 export async function recordOperatorReview(input: OperatorReviewInput): Promise<OperatorWorkStatus> {
   const reviewer = ActorRefSchema.parse(input.reviewer);
+  const findings = input.findings ?? [];
+  // Never truncate away the evidence that can defeat a pass.
+  if (findings.length > 50) throw new OperatorError("review exceeds 50 findings; consolidate the findings before recording");
+  const blocking = findings.some((finding) => isBlockingReviewSeverity(finding.severity));
+  const status = blocking ? "fail" : input.status;
+  const summary = blocking && input.status === "pass"
+    ? `Reviewer declared pass with blocking findings: ${input.summary}`
+    : input.summary;
   const events = await input.ledger.replay(input.streamId);
   const { workId } = single(events);
   const board = projectBoard(events);
@@ -373,7 +381,7 @@ export async function recordOperatorReview(input: OperatorReviewInput): Promise<
   const candidates: HarnessEvent[] = [
     ...interrupted,
     parseHarnessEvent({ ...base, ...at(), id: `event:review:${idFactory()}`, type: "review.started", evidence: [], payload: { reviewId, contractRevision } }),
-    ...(input.findings ?? []).slice(0, 50).map((finding) => parseHarnessEvent({
+    ...findings.map((finding) => parseHarnessEvent({
       ...base,
       ...at(),
       id: `event:review:${idFactory()}`,
@@ -390,8 +398,8 @@ export async function recordOperatorReview(input: OperatorReviewInput): Promise<
       payload: {
         reviewId,
         contractRevision,
-        status: input.status,
-        summary: input.summary.slice(0, 2000),
+        status,
+        summary: summary.slice(0, 2000),
         ...(input.observedUsage ? { observedUsage: input.observedUsage } : {}),
       },
     }),
