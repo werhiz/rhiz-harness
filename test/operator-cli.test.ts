@@ -409,6 +409,13 @@ test("operator CLI refuses a provider pass contradicted by critical findings", (
     const started = cliRun(f, ["start", "--contract", w.contract, "--verify", w.verify, "--json"]);
     assert.equal(started.status, 0, started.stderr);
     const path = f.reviewer("contradictory-review.sh", "pass");
+    const malformed = JSON.stringify({ status: "pass", summary: "looks good", findings: [{ severity: "critical" }] });
+    writeFileSync(path, `#!/bin/sh\ncat >/dev/null\nprintf '%s' '${malformed}'\n`);
+    chmodSync(path, 0o755);
+    const rejected = cliRun(f, ["review", id, "--reviewer-command", path, "--json"]);
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /malformed findings/);
+    assert.equal(json(cliRun(f, ["status", id, "--json"])).works[0].review.count, 0);
     const verdict = JSON.stringify({
       status: "pass", summary: "looks good",
       findings: [{ severity: "critical", summary: "src/arm.txt:1 silently loses data" }],
