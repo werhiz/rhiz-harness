@@ -77,6 +77,23 @@ Replay replay:…: improved (descriptive).
 
 The numbers above illustrate the format. They are not results.
 
+### Gate an iterative improvement
+
+```bash
+npm run factory:replay -- --experiment replay.json --pairs pairs.json --require-improvement
+```
+
+The optional flag exits successfully only when the canonical replay verdict is
+`improved`; valid but mixed, regressed, or unchanged results exit 1, as do invalid
+or insufficient trials. Ordinary reporting retains its existing exit behavior.
+Preserve the result and paired receipts even when the gate refuses a candidate.
+
+This is a positive-evidence gate, not a promotion, statistical significance,
+cost-budget, or deployment decision. Repeat controlled trials as appropriate,
+keep independent verification fixed, and use the existing Refiner and named
+authority to promote accepted improvements. A model or provider change uses the
+same paired Work and verifier; no provider is privileged by this gate.
+
 ### Rules the results obey
 
 - A pair that breaks the experiment's controls is refused and the result is `invalid`. It is never dropped.
