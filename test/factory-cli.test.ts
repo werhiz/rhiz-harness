@@ -98,6 +98,58 @@ test("replay exits nonzero when the result may not be claimed", () => {
   }
 });
 
+test("require-improvement accepts only a positive replay verdict and leaves reporting unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "rhiz-factory-improvement-"));
+  try {
+    const experiment = {
+      schema: "rhiz-harness-replay-experiment/v1",
+      id: "replay:strict",
+      hypothesis: "the candidate improves verified completion",
+      benchmarkCaseIds: ["case:1"],
+      permittedDifferences: ["model"],
+      candidateControls: { model: "model-b" },
+      trialsPerArm: 1,
+    };
+    const spec = join(root, "experiment.json");
+    const pairs = join(root, "pairs.json");
+    writeFileSync(spec, JSON.stringify(experiment));
+    const args = ["replay", "--experiment", spec, "--pairs", pairs, "--json"];
+    for (const [baseline, candidate, expected] of [
+      [false, true, "improved"],
+      [true, true, "no-difference"],
+      [true, false, "regressed"],
+    ] as const) {
+      writeFileSync(pairs, JSON.stringify([{
+        baseline: benchRun({ variantId: "baseline", verified: baseline }),
+        candidate: benchRun({ variantId: "candidate", model: "model-b", verified: candidate }),
+      }]));
+      const report = factory(args);
+      assert.equal(report.status, 0, report.stderr);
+      const gated = factory([...args, "--require-improvement"]);
+      assert.equal(gated.status, expected === "improved" ? 0 : 1, gated.stderr);
+      assert.equal(JSON.parse(gated.stdout).verdict, expected);
+      assert.deepEqual(JSON.parse(gated.stdout), JSON.parse(report.stdout));
+      if (expected !== "improved") assert.match(gated.stderr, /Improvement is unproven/);
+    }
+    writeFileSync(pairs, "[]");
+    const missing = factory([...args, "--require-improvement"]);
+    assert.equal(missing.status, 1);
+    assert.equal(JSON.parse(missing.stdout).verdict, "insufficient-evidence");
+    writeFileSync(pairs, JSON.stringify([{
+      baseline: benchRun({ variantId: "baseline", verified: false, attemptIds: ["attempt:duplicate"] }),
+      candidate: benchRun({ variantId: "candidate", model: "model-b", attemptIds: ["attempt:duplicate"] }),
+    }]));
+    const invalid = factory([...args, "--require-improvement"]);
+    assert.equal(invalid.status, 1);
+    assert.equal(JSON.parse(invalid.stdout).verdict, "invalid");
+    const wrongCommand = factory(["observe", "--require-improvement"]);
+    assert.equal(wrongCommand.status, 2);
+    assert.match(wrongCommand.stderr, /unknown argument/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("no command prints usage and exits 2", () => {
   const result = factory([]);
   assert.equal(result.status, 2);
