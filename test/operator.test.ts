@@ -346,3 +346,48 @@ test("review refuses a finished but unverified Work and leaves it continuable", 
   );
   assert.deepEqual(await ledger.replay(STREAM), before);
 });
+
+
+test("operator records a purported pass with blocking findings as a failure", async () => {
+  const contract = work({ verificationPolicy: { required: true, independentActor: true, reviewRequired: true, falsifiabilityExemptions: [] } });
+  for (const severity of ["high", "critical"] as const) {
+    const ledger = await ledgerWith(verifiedWork(contract));
+    const status = await recordOperatorReview({
+      ledger, streamId: STREAM, reviewer, status: "pass", summary: "looks good",
+      findings: [{ severity, summary: "An acceptance criterion fails" }], now, idFactory,
+    });
+    assert.equal(status.review.latest, "fail");
+    assert.equal(status.readiness.ready, false);
+    const events = await ledger.replay(STREAM);
+    const result = events.find((item) => item.type === "review.result");
+    assert.equal(result?.payload.status, "fail");
+    assert.ok(events.some((item) => item.type === "review.finding" && item.payload.severity === severity));
+    await assert.rejects(acceptOperatorWork({ ledger, streamId: STREAM, actor: human, reason: "ok", now, idFactory }), /latest independent review/);
+  }
+});
+
+test("Board replay refuses a raw passing claim contradicted by its recorded finding", () => {
+  const contract = work({ verificationPolicy: { required: true, independentActor: true, reviewRequired: true, falsifiabilityExemptions: [] } });
+  const reviewId = "review:contradiction";
+  const status = summarizeOperatorWork([
+    ...verifiedWork(contract),
+    event("review.started", { reviewId, contractRevision: 1 }, { actor: reviewer }),
+    event("review.finding", { reviewId, severity: "critical", summary: "data loss" }, { actor: reviewer }),
+    event("review.result", { reviewId, contractRevision: 1, status: "pass", summary: "claimed pass" }, { actor: reviewer }),
+  ]);
+  assert.equal(status.violations, 0);
+  assert.equal(status.review.latest, "fail");
+  assert.equal(status.readiness.ready, false);
+  assert.equal(status.nextAction, "review");
+});
+
+test("operator refuses oversized findings without dropping the blocking item or writing events", async () => {
+  const ledger = await ledgerWith(verifiedWork());
+  const before = await ledger.replay(STREAM);
+  const findings = [
+    ...Array.from({ length: 50 }, () => ({ severity: "info" as const, summary: "informational" })),
+    { severity: "critical" as const, summary: "blocking item outside the old truncation limit" },
+  ];
+  await assert.rejects(recordOperatorReview({ ledger, streamId: STREAM, reviewer, status: "pass", summary: "looks good", findings, now, idFactory }), /exceeds 50 findings/);
+  assert.deepEqual(await ledger.replay(STREAM), before);
+});

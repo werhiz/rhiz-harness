@@ -25,6 +25,7 @@ import {
 } from "../dist/src/operator.js";
 import { InMemoryRouterWorkerRegistry, routeWorker } from "../dist/src/router.js";
 import { RefinerBridge } from "../dist/src/refiner-bridge.js";
+import { isBlockingReviewSeverity } from "../dist/src/board.js";
 import { streamIdForWork } from "../dist/src/refiner.js";
 import { parseWorkContract } from "../dist/src/schemas.js";
 
@@ -415,12 +416,15 @@ function extractVerdict(text) {
   if (verdict.status !== "pass" && verdict.status !== "fail") throw new Error("reviewer verdict has no pass/fail status");
   if (typeof verdict.summary !== "string" || verdict.summary.trim().length === 0) throw new Error("reviewer verdict has no summary");
   const severities = new Set(["info", "low", "medium", "high", "critical"]);
-  const findings = Array.isArray(verdict.findings)
-    ? verdict.findings.filter((item) => severities.has(item?.severity) && typeof item?.summary === "string" && item.summary.trim())
-    : [];
+  if (!Array.isArray(verdict.findings) || verdict.findings.some((item) =>
+    !severities.has(item?.severity) || typeof item?.summary !== "string" || !item.summary.trim())) {
+    throw new Error("reviewer verdict has malformed findings; refusing to discard review evidence");
+  }
+  if (verdict.findings.length > 50) throw new Error("review exceeds 50 findings; consolidate the findings before recording");
+  const findings = verdict.findings;
   // A provider's summary status cannot override its own blocking defects.
   // Fail closed and retain the contradictory report as inspectable evidence.
-  const blocking = findings.some((finding) => finding.severity === "high" || finding.severity === "critical");
+  const blocking = findings.some((finding) => isBlockingReviewSeverity(finding.severity));
   const status = blocking ? "fail" : verdict.status;
   const summary = blocking && verdict.status === "pass"
     ? `Reviewer declared pass with blocking findings: ${verdict.summary.trim()}`
