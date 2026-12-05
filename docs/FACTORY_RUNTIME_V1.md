@@ -51,7 +51,8 @@ npm run factory:observe -- --ledger <ledger-dir> --runs <receipts-dir>
 The output reads like this:
 
 ```text
-North Star: 1.4 human interventions per verified outcome (… coverage complete).
+Merged PRs per human message: unavailable (no coding delivery evidence).
+Interventions: 1.4 human interventions per verified outcome (… coverage complete).
   ship / worker:codex / model-a: 91% verified completion, 0.6 interventions/outcome, $3.10 median cost (n=22).
   ship / worker:claude / model-b: 64% verified completion, 2.7 interventions/outcome, $2.40 median cost (n=14).
 Waste: 9 unverified runs (…), 4 failed and 2 blocked attempts, 3 verified Works awaiting a Board decision.
