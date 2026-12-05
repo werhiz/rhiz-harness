@@ -133,7 +133,7 @@ Development began in a private repository, and this repository's history starts 
 
 ## North Star
 
-> **Reduce human interventions per independently verified successful outcome while improving reliability, learning, and organizational capability over time.**
+> **Measure coding-agent delivery by merged PRs per human message. Track human interventions per independently verified outcome across all Work.**
 
 ## Architecture authority
 

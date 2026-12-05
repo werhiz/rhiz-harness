@@ -183,6 +183,16 @@ export const ObserverFindingSchema = z.object({
 });
 export type ObserverFinding = z.infer<typeof ObserverFindingSchema>;
 
+const CodingDeliverySchema = z.object({
+  start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }),
+  coverage: z.enum(["complete", "partial"]), sessions: z.number().int().positive(),
+  humanMessages: z.number().int().nonnegative(),
+  mergedPullRequests: z.array(z.object({
+    url: z.url(), mergedAt: z.iso.datetime({ offset: true }), sha: z.string().regex(/^[a-f0-9]{40}$/),
+  })),
+  mergedPRsPerMessage: z.number().nonnegative().nullable(),
+});
+
 export const FactoryObservationSchema = z.object({
   schema: z.literal(OBSERVATION_SCHEMA),
   window: z.object({
@@ -196,6 +206,7 @@ export const FactoryObservationSchema = z.object({
     /** Ledger events supplied more than once (same id, same content). Each is counted once. */
     duplicateEventsIgnored: z.number().int().nonnegative(),
   }).strict(),
+  codingDelivery: CodingDeliverySchema.nullable().optional(),
   northStar: NorthStarSchema,
   /** Judgment decisions are tracked apart from clerical effort, never folded into it. */
   decisions: z.object({
@@ -211,6 +222,7 @@ export const FactoryObservationSchema = z.object({
 export type FactoryObservation = z.infer<typeof FactoryObservationSchema>;
 
 export interface ObserveInput {
+  codingDelivery?: Omit<z.infer<typeof CodingDeliverySchema>, "mergedPRsPerMessage">;
   events?: readonly HarnessEvent[];
   runs?: readonly BenchmarkRun[];
   config?: Partial<ObserverConfig>;
@@ -702,7 +714,7 @@ function interventionHotspotFindings(runs: readonly BenchmarkRun[], config: Obse
       title: `Humans performed ${kind} ${entry.count} times across ${entry.runs.size} runs`,
       summary:
         `Clerical ${kind} interventions appeared in ${entry.runs.size} runs. Clerical effort the system could ` +
-        "have performed is what the North Star measures; name the mechanism that removes it.",
+        "have performed is what the intervention metric measures; name the mechanism that removes it.",
       metrics: { interventionKind: kind, interventions: entry.count, runs: entry.runs.size },
       benchmarkCaseIds: entry.cases,
       proposalKind: INTERVENTION_PROPOSAL[kind],
@@ -831,6 +843,12 @@ export function observeFactory(input: ObserveInput): FactoryObservation {
       duplicateRunsIgnored,
       duplicateEventsIgnored,
     },
+    codingDelivery: input.codingDelivery ? {
+      ...input.codingDelivery,
+      mergedPRsPerMessage: input.codingDelivery.coverage === "complete" && input.codingDelivery.humanMessages > 0
+        ? input.codingDelivery.mergedPullRequests.length / input.codingDelivery.humanMessages
+        : null,
+    } : null,
     northStar: northStarOf(runs),
     decisions: {
       requested: decisionsRequested.size,
@@ -847,6 +865,10 @@ export function observeFactory(input: ObserveInput): FactoryObservation {
 /** Plain language for a terminal. The JSON observation is the record. */
 export function formatFactoryObservation(observation: FactoryObservation): string {
   const lines: string[] = [];
+  const delivery = observation.codingDelivery;
+  lines.push(delivery
+    ? `Merged PRs per human message: ${delivery.mergedPRsPerMessage ?? "unavailable"} (${delivery.mergedPullRequests.length} merged into main, ${delivery.humanMessages} human messages; ${delivery.coverage} cohort coverage).`
+    : "Merged PRs per human message: unavailable (no coding delivery evidence).");
   const star = observation.northStar;
   lines.push(
     `Observed ${observation.window.workCount} Works, ${observation.window.eventCount} Ledger events, ` +
@@ -856,14 +878,14 @@ export function formatFactoryObservation(observation: FactoryObservation): strin
       : "."),
   );
   if (star.runs === 0) {
-    lines.push("North Star: no benchmark runs, so interventions per verified outcome cannot be measured.");
+    lines.push("Interventions: no benchmark runs, so interventions per verified outcome cannot be measured.");
   } else {
     const ratio = star.interventionsPerVerifiedOutcome === null
       ? "undefined (nothing verified)"
       : String(star.interventionsPerVerifiedOutcome);
     const floor = star.interventionCoverage === "complete" ? "" : ", so this is a floor";
     lines.push(
-      `North Star: ${ratio} human interventions per verified outcome ` +
+      `Interventions: ${ratio} human interventions per verified outcome ` +
       `(${star.humanInterventions} interventions, ${star.clericalInterventions} clerical, ` +
       `${star.verifiedOutcomes}/${star.runs} runs verified; coverage ${star.interventionCoverage}${floor}).`,
     );

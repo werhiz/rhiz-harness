@@ -20,12 +20,13 @@ import { formatReplayResult, summarizeReplayExperiment } from "../dist/src/repla
 function usage() {
   return [
     "Usage:",
-    "  npm run factory:observe -- [--ledger <dir>]... [--runs <file|dir>]... [--json]",
+    "  npm run factory:observe -- [--ledger <dir>]... [--runs <file|dir>]... [--delivery <cohort.json>] [--json]",
     "  npm run factory:replay -- --experiment <spec.json> --pairs <pairs.json> [--json] [--require-improvement]",
     "",
     "--ledger    a durable Ledger directory (holding events.jsonl). Repeatable.",
     "--runs      a BenchmarkRun, a repository-work receipt containing benchmarkRun,",
     "            a JSON array of either, or a directory of such files. Repeatable.",
+    "--delivery  coding cohort, local conversation export and attributed GitHub PR links.",
     "--experiment a replay experiment, as printed in an observation's findings.",
     "--pairs     a JSON array of {\"baseline\": <run|receipt>, \"candidate\": <run|receipt>}.",
     "--json      print the full record instead of the summary.",
@@ -38,7 +39,7 @@ class UsageError extends Error {}
 // Every argument must be a known flag, and every valued flag needs its value.
 // A misspelled or bare flag that was silently skipped would publish an
 // observation without the evidence the operator named.
-const VALUED_FLAGS = { observe: ["ledger", "runs"], replay: ["experiment", "pairs"], dispatch: ["profile"] };
+const VALUED_FLAGS = { observe: ["ledger", "runs", "delivery"], replay: ["experiment", "pairs"], dispatch: ["profile"] };
 
 function parseArgs(command, argv) {
   const values = Object.fromEntries((VALUED_FLAGS[command] ?? []).map((name) => [name, []]));
@@ -132,7 +133,7 @@ if (command === "dispatch") {
 } else if (command === "observe") {
   const ledgers = values.ledger;
   const runFiles = values.runs;
-  if (ledgers.length === 0 && runFiles.length === 0) {
+  if (values.delivery.length > 1 || (ledgers.length === 0 && runFiles.length === 0 && !values.delivery.length)) {
     console.error(usage());
     process.exit(2);
   }
@@ -148,7 +149,12 @@ if (command === "dispatch") {
       if (inputRuns.length === 0) throw new UsageError(`--runs ${runFiles[index]} contains no benchmark runs`);
     });
     runs = perInput.flat();
-    observation = observeFactory({ events, runs });
+    let codingDelivery;
+    if (values.delivery.length) {
+      const { readCodingDelivery } = await import("./coding-delivery.mjs");
+      codingDelivery = await readCodingDelivery(resolve(values.delivery[0]));
+    }
+    observation = observeFactory({ events, runs, codingDelivery });
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(2);

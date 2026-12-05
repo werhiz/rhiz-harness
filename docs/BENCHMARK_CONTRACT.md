@@ -2,11 +2,34 @@
 
 Rhiz Harness must earn claims of superiority through reproducible evidence.
 
-## North Star metric
+## Coding-agent benchmark
 
-> **Human interventions per independently verified successful outcome.**
+Count distinct attributed PRs merged into `main` per distinct human message in the same reporting window. Count the initial ask, corrections, approvals, follow-ups and status nudges. Include sessions that produced no PR. Sum the two counts across the cohort before dividing. A single message may lead to several independently useful changes. Keep one coherent change per PR and report regressions, reverts, cost and verified outcomes alongside throughput.
 
-A successful outcome means Work was accepted after satisfying its required verification policy. An agent saying "done" is not a successful outcome.
+The Factory observer reads local ChatGPT conversation exports and looks up each attributed PR with authenticated, read-only GitHub CLI access. Register all in-scope coding conversations and their attributable PRs, including conversations with an empty PR list. Select the cohort before looking at outcomes. Work on a backlog PR earns credit for the session only if it contributed to landing it. An unrelated merge or a PR mentioned in passing earns none. Keep the manifest and transcript private. The report contains counts, window and merge receipts.
+
+```sh
+npm run factory:observe -- --delivery cohort.json
+```
+
+A cohort file uses this shape:
+
+```json
+{
+  "start": "2026-12-01T00:00:00Z",
+  "end": "2026-12-02T00:00:00Z",
+  "coverage": "complete",
+  "transcript": "conversations.json",
+  "sessions": [
+    {"conversationId": "coding-thread-id", "pullRequests": ["https://github.com/example/project/pull/42"]},
+    {"conversationId": "another-coding-thread-id", "pullRequests": []}
+  ]
+}
+```
+
+The start is inclusive and the end exclusive. Use an export taken after the end. Coverage is an input attestation about enrollment, message history and PR attribution. Mark partial coverage whenever any of them is uncertain. An incomplete cohort or an empty denominator yields an unavailable ratio. An unreadable source fails the command. The observer counts a forked message or a PR shared by two sessions once. A merge predating every linked conversation is ineligible. An open PR, a closed unmerged PR and a merge into a staging branch earn zero.
+
+Historical runner receipts record intervention events. They cannot reconstruct human message history or forge merges. The existing interventions-per-verified-outcome metric remains the diagnostic for clerical load and for non-PR work. A successful outcome requires independent verification and acceptance according to the Work policy.
 
 ## Human intervention
 
