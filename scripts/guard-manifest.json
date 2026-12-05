@@ -749,6 +749,13 @@
       "file": "src/board.ts",
       "remove": "  if (board.verifications.some((verification) => verification.contractRevision === board.contractRevision)) return true;\n",
       "testFile": "dist/test/no-candidate.test.js"
+    },
+    {
+      "id": "follow-through/delivery-pressure-refuses-new-ship",
+      "why": "An opted-in deployment-aware host must finish existing delivery or repair it before dispatching fresh implementation Work.",
+      "file": "src/follow-through.ts",
+      "remove": "        if (assignment.mission.work.type === \"SHIP\" && Object.keys(board.attempts).length === 0 && this.options.observeDelivery) {\n          const observation = await Promise.resolve().then(() => this.options.observeDelivery!()).catch(() => null);\n          const delivery = decideDeliveryHorizon(observation, Date.parse(TimestampSchema.parse(now())));\n          if (delivery.action !== \"build\") {\n            held.set(item.workId, `Delivery: ${delivery.action}. ${delivery.reason}`);\n            continue;\n          }\n        }\n",
+      "testFile": "dist/test/follow-through.test.js"
     }
   ]
 }

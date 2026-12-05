@@ -108,3 +108,25 @@ reopen. Additional review regressions cover truthful lifecycle projections and
 stale dispatch refusal. All fixtures are synthetic. These tests prove the
 portable coordination behavior; live customer integration requires its own
 end-to-end host proof.
+
+## Delivery-aware admission
+
+A deployment-aware host can supply `observeDelivery` on the existing
+`FollowThroughSupervisor`. The portable Horizon chooses build, integrate,
+release, repair, or hold from fresh complete observations. It gives pending
+release work and verified delivery failures precedence over fresh SHIP Work.
+The initial work-in-progress and age limits live in `DELIVERY_HORIZON_LIMITS`;
+they are policy starting points, to be calibrated using observed throughput.
+A stale, incomplete or failed observation holds new SHIP before any worker
+effect. Read-only SCOUT Work and the established review, verification,
+recovery and release paths remain available. This is admission to ordinary
+implementation, not an authorization grant or a block on saving work.
+Hosts without a deployment destination retain standalone behavior.
+
+The observer is supplied by the organization adapter, which must measure
+complete active change counts, current integration proof, canonical serving
+revision and release custody. It must not use a truncated list or deployment
+provider's build-ready label as proof of live service. Existing owners execute
+the selected next move and preserve exact target, approval and evidence
+contracts. This does not install a scheduler, deploy software, or create a
+second work-state store.

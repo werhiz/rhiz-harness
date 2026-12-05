@@ -313,3 +313,60 @@ export function convergenceEffectRefusals(evidence: HorizonConvergenceEvidence):
   if (!Number.isFinite(evidence.nowMs) || !Number.isFinite(evidence.reviewStartedAtMs) || evidence.reviewStartedAtMs > evidence.nowMs || evidence.nowMs - evidence.reviewStartedAtMs >= HORIZON_CONVERGENCE_WINDOW_MS) reasons.push("convergence-window-expired");
   return reasons;
 }
+
+/**
+ * Repository-wide delivery pressure complements branch-local convergence.
+ * The host owns the observations and actual release authority. A decision
+ * only routes work; it cannot authorize a merge, release, or repair effect.
+ * Admission defaults are conservative starting limits, not measured SLOs.
+ */
+export const DELIVERY_HORIZON_LIMITS = Object.freeze({
+  maxOpenChanges: 3,
+  maxOpenAgeMs: 24 * HOUR_MS,
+  maxObservationAgeMs: 5 * 60 * 1000,
+});
+
+export interface DeliveryHorizonObservation {
+  readonly observedAtMs: number;
+  readonly mainHealth: "green" | "red" | "unknown";
+  readonly release: "current" | "due" | "in-progress" | "failed" | "unknown";
+  /** Complete count of outstanding active implementation changes, excluding
+   * explicitly parked decisions. The host must not pass a truncated page. */
+  readonly openChanges: number;
+  readonly readyChanges: number;
+  readonly oldestOpenAgeMs: number;
+}
+
+export type DeliveryHorizonDecision = {
+  readonly action: "build" | "integrate" | "release" | "repair" | "hold";
+  readonly reason: string;
+};
+
+/** Prefer downstream completion to upstream production. No state is stored. */
+export function decideDeliveryHorizon(observed: DeliveryHorizonObservation | null, nowMs: number): DeliveryHorizonDecision {
+  if (!observed || !Number.isFinite(nowMs) ||
+      !Number.isFinite(observed.observedAtMs) || observed.observedAtMs > nowMs ||
+      nowMs - observed.observedAtMs >= DELIVERY_HORIZON_LIMITS.maxObservationAgeMs ||
+      !["green", "red", "unknown"].includes(observed.mainHealth) ||
+      !["current", "due", "in-progress", "failed", "unknown"].includes(observed.release) ||
+      !Number.isSafeInteger(observed.openChanges) || observed.openChanges < 0 ||
+      !Number.isSafeInteger(observed.readyChanges) || observed.readyChanges < 0 || observed.readyChanges > observed.openChanges ||
+      !Number.isFinite(observed.oldestOpenAgeMs) || observed.oldestOpenAgeMs < 0 ||
+      (observed.openChanges === 0 && observed.oldestOpenAgeMs !== 0)) {
+    return { action: "hold", reason: "Refresh complete delivery observations before starting new implementation" };
+  }
+  if (observed.mainHealth === "red" || observed.release === "failed") {
+    return { action: "repair", reason: "Repair the observed delivery failure through its existing owner" };
+  }
+  if (observed.release === "in-progress") return { action: "hold", reason: "Preserve the active release and verify its outcome before another start" };
+  if (observed.mainHealth === "unknown" || observed.release === "unknown") {
+    return { action: "hold", reason: "Establish integration and delivery health before starting new implementation" };
+  }
+  if (observed.release === "due") return { action: "release", reason: "Deliver the already integrated changes through the existing release controller" };
+  if (observed.readyChanges > 0 ||
+      observed.openChanges >= DELIVERY_HORIZON_LIMITS.maxOpenChanges ||
+      observed.oldestOpenAgeMs >= DELIVERY_HORIZON_LIMITS.maxOpenAgeMs) {
+    return { action: "integrate", reason: "Finish existing changes before admitting more implementation" };
+  }
+  return { action: "build", reason: "Delivery is current and implementation capacity remains" };
+}
