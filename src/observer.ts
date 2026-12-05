@@ -183,15 +183,42 @@ export const ObserverFindingSchema = z.object({
 });
 export type ObserverFinding = z.infer<typeof ObserverFindingSchema>;
 
-const CodingDeliverySchema = z.object({
+// Only the host resolves PR attribution and reads GitHub. The portable observer
+// validates and counts the supplied receipts for every caller, including replay.
+export const githubPullRequestUrl = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*)\/((?!\.{1,2}\/)[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/;
+const CodingDeliveryEvidence = z.object({
   start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }),
   coverage: z.enum(["complete", "partial"]), sessions: z.number().int().positive(),
   humanMessages: z.number().int().nonnegative(),
   mergedPullRequests: z.array(z.object({
-    url: z.url(), mergedAt: z.iso.datetime({ offset: true }), sha: z.string().regex(/^[a-f0-9]{40}$/),
+    url: z.string().regex(githubPullRequestUrl), mergedAt: z.iso.datetime({ offset: true }), sha: z.string().regex(/^[a-f0-9]{40}$/),
   })),
+}).strict();
+const CodingDeliverySchema = CodingDeliveryEvidence.extend({
   mergedPRsPerMessage: z.number().nonnegative().nullable(),
 });
+
+function scoreCodingDelivery(input: ObserveInput["codingDelivery"]) {
+  if (input === undefined) return null;
+  const evidence = CodingDeliveryEvidence.parse(input);
+  const start = Date.parse(evidence.start);
+  const end = Date.parse(evidence.end);
+  if (start >= end) throw Error("Invalid coding delivery window");
+  const receipts = new Map<string, typeof evidence.mergedPullRequests[number]>();
+  for (const pull of evidence.mergedPullRequests) {
+    const mergedAt = Date.parse(pull.mergedAt);
+    if (mergedAt < start || mergedAt >= end) throw Error("Merge outside coding delivery window");
+    const key = pull.url.toLowerCase();
+    const existing = receipts.get(key);
+    if (existing && (existing.sha !== pull.sha || Date.parse(existing.mergedAt) !== mergedAt)) {
+      throw Error("Conflicting receipts for the same PR");
+    }
+    receipts.set(key, { ...pull, url: key, mergedAt: new Date(mergedAt).toISOString() });
+  }
+  return { ...evidence, mergedPullRequests: [...receipts.values()].sort((a, b) => compareText(a.url, b.url)),
+    mergedPRsPerMessage: evidence.coverage === "complete" && evidence.humanMessages > 0
+      ? receipts.size / evidence.humanMessages : null };
+}
 
 export const FactoryObservationSchema = z.object({
   schema: z.literal(OBSERVATION_SCHEMA),
@@ -222,7 +249,7 @@ export const FactoryObservationSchema = z.object({
 export type FactoryObservation = z.infer<typeof FactoryObservationSchema>;
 
 export interface ObserveInput {
-  codingDelivery?: Omit<z.infer<typeof CodingDeliverySchema>, "mergedPRsPerMessage">;
+  codingDelivery?: z.infer<typeof CodingDeliveryEvidence>;
   events?: readonly HarnessEvent[];
   runs?: readonly BenchmarkRun[];
   config?: Partial<ObserverConfig>;
@@ -843,12 +870,7 @@ export function observeFactory(input: ObserveInput): FactoryObservation {
       duplicateRunsIgnored,
       duplicateEventsIgnored,
     },
-    codingDelivery: input.codingDelivery ? {
-      ...input.codingDelivery,
-      mergedPRsPerMessage: input.codingDelivery.coverage === "complete" && input.codingDelivery.humanMessages > 0
-        ? input.codingDelivery.mergedPullRequests.length / input.codingDelivery.humanMessages
-        : null,
-    } : null,
+    codingDelivery: scoreCodingDelivery(input.codingDelivery),
     northStar: northStarOf(runs),
     decisions: {
       requested: decisionsRequested.size,
