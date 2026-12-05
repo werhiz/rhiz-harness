@@ -183,6 +183,43 @@ export const ObserverFindingSchema = z.object({
 });
 export type ObserverFinding = z.infer<typeof ObserverFindingSchema>;
 
+// Only the host resolves PR attribution and reads GitHub. The portable observer
+// validates and counts the supplied receipts for every caller, including replay.
+export const githubPullRequestUrl = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*)\/((?!\.{1,2}\/)[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/;
+const CodingDeliveryEvidence = z.object({
+  start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }),
+  coverage: z.enum(["complete", "partial"]), sessions: z.number().int().positive(),
+  humanMessages: z.number().int().nonnegative(),
+  mergedPullRequests: z.array(z.object({
+    url: z.string().regex(githubPullRequestUrl), mergedAt: z.iso.datetime({ offset: true }), sha: z.string().regex(/^[a-f0-9]{40}$/),
+  })),
+}).strict();
+const CodingDeliverySchema = CodingDeliveryEvidence.extend({
+  mergedPRsPerMessage: z.number().nonnegative().nullable(),
+});
+
+function scoreCodingDelivery(input: ObserveInput["codingDelivery"]) {
+  if (input === undefined) return null;
+  const evidence = CodingDeliveryEvidence.parse(input);
+  const start = Date.parse(evidence.start);
+  const end = Date.parse(evidence.end);
+  if (start >= end) throw Error("Invalid coding delivery window");
+  const receipts = new Map<string, typeof evidence.mergedPullRequests[number]>();
+  for (const pull of evidence.mergedPullRequests) {
+    const mergedAt = Date.parse(pull.mergedAt);
+    if (mergedAt < start || mergedAt >= end) throw Error("Merge outside coding delivery window");
+    const key = pull.url.toLowerCase();
+    const existing = receipts.get(key);
+    if (existing && (existing.sha !== pull.sha || Date.parse(existing.mergedAt) !== mergedAt)) {
+      throw Error("Conflicting receipts for the same PR");
+    }
+    receipts.set(key, { ...pull, url: key, mergedAt: new Date(mergedAt).toISOString() });
+  }
+  return { ...evidence, mergedPullRequests: [...receipts.values()].sort((a, b) => compareText(a.url, b.url)),
+    mergedPRsPerMessage: evidence.coverage === "complete" && evidence.humanMessages > 0
+      ? receipts.size / evidence.humanMessages : null };
+}
+
 export const FactoryObservationSchema = z.object({
   schema: z.literal(OBSERVATION_SCHEMA),
   window: z.object({
@@ -196,6 +233,7 @@ export const FactoryObservationSchema = z.object({
     /** Ledger events supplied more than once (same id, same content). Each is counted once. */
     duplicateEventsIgnored: z.number().int().nonnegative(),
   }).strict(),
+  codingDelivery: CodingDeliverySchema.nullable().optional(),
   northStar: NorthStarSchema,
   /** Judgment decisions are tracked apart from clerical effort, never folded into it. */
   decisions: z.object({
@@ -211,6 +249,7 @@ export const FactoryObservationSchema = z.object({
 export type FactoryObservation = z.infer<typeof FactoryObservationSchema>;
 
 export interface ObserveInput {
+  codingDelivery?: z.infer<typeof CodingDeliveryEvidence>;
   events?: readonly HarnessEvent[];
   runs?: readonly BenchmarkRun[];
   config?: Partial<ObserverConfig>;
@@ -702,7 +741,7 @@ function interventionHotspotFindings(runs: readonly BenchmarkRun[], config: Obse
       title: `Humans performed ${kind} ${entry.count} times across ${entry.runs.size} runs`,
       summary:
         `Clerical ${kind} interventions appeared in ${entry.runs.size} runs. Clerical effort the system could ` +
-        "have performed is what the North Star measures; name the mechanism that removes it.",
+        "have performed is what the intervention metric measures; name the mechanism that removes it.",
       metrics: { interventionKind: kind, interventions: entry.count, runs: entry.runs.size },
       benchmarkCaseIds: entry.cases,
       proposalKind: INTERVENTION_PROPOSAL[kind],
@@ -831,6 +870,7 @@ export function observeFactory(input: ObserveInput): FactoryObservation {
       duplicateRunsIgnored,
       duplicateEventsIgnored,
     },
+    codingDelivery: scoreCodingDelivery(input.codingDelivery),
     northStar: northStarOf(runs),
     decisions: {
       requested: decisionsRequested.size,
@@ -847,6 +887,10 @@ export function observeFactory(input: ObserveInput): FactoryObservation {
 /** Plain language for a terminal. The JSON observation is the record. */
 export function formatFactoryObservation(observation: FactoryObservation): string {
   const lines: string[] = [];
+  const delivery = observation.codingDelivery;
+  lines.push(delivery
+    ? `Merged PRs per human message: ${delivery.mergedPRsPerMessage ?? "unavailable"} (${delivery.mergedPullRequests.length} merged into main, ${delivery.humanMessages} human messages; ${delivery.coverage} cohort coverage).`
+    : "Merged PRs per human message: unavailable (no coding delivery evidence).");
   const star = observation.northStar;
   lines.push(
     `Observed ${observation.window.workCount} Works, ${observation.window.eventCount} Ledger events, ` +
@@ -856,14 +900,14 @@ export function formatFactoryObservation(observation: FactoryObservation): strin
       : "."),
   );
   if (star.runs === 0) {
-    lines.push("North Star: no benchmark runs, so interventions per verified outcome cannot be measured.");
+    lines.push("Interventions: no benchmark runs, so interventions per verified outcome cannot be measured.");
   } else {
     const ratio = star.interventionsPerVerifiedOutcome === null
       ? "undefined (nothing verified)"
       : String(star.interventionsPerVerifiedOutcome);
     const floor = star.interventionCoverage === "complete" ? "" : ", so this is a floor";
     lines.push(
-      `North Star: ${ratio} human interventions per verified outcome ` +
+      `Interventions: ${ratio} human interventions per verified outcome ` +
       `(${star.humanInterventions} interventions, ${star.clericalInterventions} clerical, ` +
       `${star.verifiedOutcomes}/${star.runs} runs verified; coverage ${star.interventionCoverage}${floor}).`,
     );

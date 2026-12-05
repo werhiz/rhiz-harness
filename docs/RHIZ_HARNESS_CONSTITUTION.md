@@ -10,7 +10,7 @@ The project is **coding-first and organization-native**. Software engineering is
 
 The North Star is:
 
-> **Reduce human interventions per independently verified successful outcome while improving reliability, learning, and organizational capability over time.**
+> **Measure coding-agent delivery by merged PRs per human message. Track human interventions per independently verified outcome across all Work.**
 
 ## Normative language
 
@@ -78,7 +78,7 @@ Rhiz MAY study broadly, but permanent abstractions SHOULD be justified by real w
 
 ### 15. Benchmarks outrank enthusiasm
 
-Claims of improvement SHOULD be measured. The primary benchmark is human interventions per independently verified successful outcome. Reliability, repair rate, cost, latency, context consumption, recovery, and repeat-mistake rate are supporting measures.
+Claims of improvement SHOULD be measured. The primary coding benchmark is attributed PRs merged into main per human message, as defined by the Benchmark Contract. Verification, review and acceptance keep their existing authorities. Legacy intervention receipts retain their original meaning. The coding measure requires conversation coverage and forge merge evidence. Reliability, repair rate, cost, latency, context consumption, recovery, and repeat-mistake rate are supporting measures.
 
 ### 16. Provenance is a product feature
 

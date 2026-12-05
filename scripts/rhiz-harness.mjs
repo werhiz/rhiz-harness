@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { harnessGitRefSegment, validateGovernedConvergencePolicy } from "../dist/adapters/git/index.js";
 import { DurableEventLedger } from "../dist/adapters/local/durable-ledger.js";
 import { readVerifierRefusals } from "../dist/adapters/local/verifier-refusals.js";
-import { readRepositoryWorkLedgers } from "../dist/adapters/local/work-ledgers.js";
+import { readRepositoryWorkEvents, readRepositoryWorkLedgers } from "../dist/adapters/local/work-ledgers.js";
 import {
   acceptOperatorWork,
   recordOperatorReview,
@@ -23,7 +23,9 @@ import {
   summarizeOperatorWork,
   summarizeOperatorWorks,
 } from "../dist/src/operator.js";
+import { InMemoryRouterWorkerRegistry, routeWorker } from "../dist/src/router.js";
 import { RefinerBridge } from "../dist/src/refiner-bridge.js";
+import { isBlockingReviewSeverity } from "../dist/src/board.js";
 import { streamIdForWork } from "../dist/src/refiner.js";
 import { parseWorkContract } from "../dist/src/schemas.js";
 
@@ -38,6 +40,7 @@ function usage() {
     "",
     "  start  --contract <work.json> --verify <plan.json> [--prepare <prepare.json>] [--base <rev>] [--local-config <local.json>]",
     "         run SHIP Work in an isolated worktree until it is verified or its budget is spent",
+    "  route --contract <work.json> --workers <catalog.json>   preview worker selection using repository history",
     "  status [work]                 what every Work is doing and what it needs next",
     "  resume [work]                 continue non-terminal Work in its existing Ledger",
     "  review [work] [--reviewer claude|command] [--reviewer-command <path>] [--model <id>]",
@@ -413,12 +416,15 @@ function extractVerdict(text) {
   if (verdict.status !== "pass" && verdict.status !== "fail") throw new Error("reviewer verdict has no pass/fail status");
   if (typeof verdict.summary !== "string" || verdict.summary.trim().length === 0) throw new Error("reviewer verdict has no summary");
   const severities = new Set(["info", "low", "medium", "high", "critical"]);
-  const findings = Array.isArray(verdict.findings)
-    ? verdict.findings.filter((item) => severities.has(item?.severity) && typeof item?.summary === "string" && item.summary.trim())
-    : [];
+  if (!Array.isArray(verdict.findings) || verdict.findings.some((item) =>
+    !severities.has(item?.severity) || typeof item?.summary !== "string" || !item.summary.trim())) {
+    throw new Error("reviewer verdict has malformed findings; refusing to discard review evidence");
+  }
+  if (verdict.findings.length > 50) throw new Error("review exceeds 50 findings; consolidate the findings before recording");
+  const findings = verdict.findings;
   // A provider's summary status cannot override its own blocking defects.
   // Fail closed and retain the contradictory report as inspectable evidence.
-  const blocking = findings.some((finding) => finding.severity === "high" || finding.severity === "critical");
+  const blocking = findings.some((finding) => isBlockingReviewSeverity(finding.severity));
   const status = blocking ? "fail" : verdict.status;
   const summary = blocking && verdict.status === "pass"
     ? `Reviewer declared pass with blocking findings: ${verdict.summary.trim()}`
@@ -594,6 +600,20 @@ async function harvest(repo, query) {
   return 0;
 }
 
+async function previewRoute(repo, values) {
+  if (!values.contract || !values.workers) throw new Error("route requires --contract and --workers");
+  const contract = parseWorkContract(await readJson(resolve(values.contract)));
+  const workers = await readJson(resolve(values.workers));
+  if (!Array.isArray(workers) || !workers.length) throw new Error("--workers must contain a nonempty array of Router worker descriptors");
+  const registry = new InMemoryRouterWorkerRegistry(workers);
+  const { events, unreadable } = await readRepositoryWorkEvents(repo.commonDir);
+  if (unreadable.length) throw new Error(`incomplete routing history: ${unreadable.map(item => item.directory).join(", ")}`);
+  const evidenceEvents = events.filter(item => item.workId !== contract.id);
+  const decision = await routeWorker(registry, null, { contract, evidenceEvents });
+  process.stdout.write(values.json ? JSON.stringify(decision, null, 2) + "\n" : decision.rationale.reason + "\n");
+  return decision.selected ? 0 : 2;
+}
+
 async function main() {
   const { command, work, values } = parseArgs(process.argv.slice(2));
   if (!command || command === "help" || command === "--help" || command === "-h" || values.help) {
@@ -602,6 +622,7 @@ async function main() {
   }
   const repo = repository(values);
   switch (command) {
+    case "route": return previewRoute(repo, values);
     case "start": return start(repo, values);
     case "status": return status(repo, work, values);
     case "resume": return resume(repo, work, values);

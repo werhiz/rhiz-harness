@@ -20,15 +20,17 @@ import { formatReplayResult, summarizeReplayExperiment } from "../dist/src/repla
 function usage() {
   return [
     "Usage:",
-    "  npm run factory:observe -- [--ledger <dir>]... [--runs <file|dir>]... [--json]",
-    "  npm run factory:replay -- --experiment <spec.json> --pairs <pairs.json> [--json]",
+    "  npm run factory:observe -- [--ledger <dir>]... [--runs <file|dir>]... [--delivery <cohort.json>] [--json]",
+    "  npm run factory:replay -- --experiment <spec.json> --pairs <pairs.json> [--json] [--require-improvement]",
     "",
     "--ledger    a durable Ledger directory (holding events.jsonl). Repeatable.",
     "--runs      a BenchmarkRun, a repository-work receipt containing benchmarkRun,",
     "            a JSON array of either, or a directory of such files. Repeatable.",
+    "--delivery  coding cohort, local conversation export and attributed GitHub PR links.",
     "--experiment a replay experiment, as printed in an observation's findings.",
     "--pairs     a JSON array of {\"baseline\": <run|receipt>, \"candidate\": <run|receipt>}.",
     "--json      print the full record instead of the summary.",
+    "--require-improvement  replay only; exit 1 unless the verdict is improved (descriptive).",
   ].join("\n");
 }
 
@@ -37,15 +39,20 @@ class UsageError extends Error {}
 // Every argument must be a known flag, and every valued flag needs its value.
 // A misspelled or bare flag that was silently skipped would publish an
 // observation without the evidence the operator named.
-const VALUED_FLAGS = { observe: ["ledger", "runs"], replay: ["experiment", "pairs"], dispatch: ["profile"] };
+const VALUED_FLAGS = { observe: ["ledger", "runs", "delivery"], replay: ["experiment", "pairs"], dispatch: ["profile"] };
 
 function parseArgs(command, argv) {
   const values = Object.fromEntries((VALUED_FLAGS[command] ?? []).map((name) => [name, []]));
   let json = false;
+  let requireImprovement = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--json") {
       json = true;
+      continue;
+    }
+    if (arg === "--require-improvement" && command === "replay") {
+      requireImprovement = true;
       continue;
     }
     const name = arg.startsWith("--") ? arg.slice(2) : null;
@@ -56,7 +63,7 @@ function parseArgs(command, argv) {
     values[name].push(value);
     index += 1;
   }
-  return { values, json };
+  return { values, json, requireImprovement };
 }
 
 function toRun(raw) {
@@ -117,7 +124,7 @@ try {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(2);
 }
-const { values, json } = parsed;
+const { values, json, requireImprovement } = parsed;
 
 if (command === "dispatch") {
   if (values.profile.length !== 1) throw new UsageError("dispatch needs one --profile");
@@ -126,7 +133,7 @@ if (command === "dispatch") {
 } else if (command === "observe") {
   const ledgers = values.ledger;
   const runFiles = values.runs;
-  if (ledgers.length === 0 && runFiles.length === 0) {
+  if (values.delivery.length > 1 || (ledgers.length === 0 && runFiles.length === 0 && !values.delivery.length)) {
     console.error(usage());
     process.exit(2);
   }
@@ -142,7 +149,12 @@ if (command === "dispatch") {
       if (inputRuns.length === 0) throw new UsageError(`--runs ${runFiles[index]} contains no benchmark runs`);
     });
     runs = perInput.flat();
-    observation = observeFactory({ events, runs });
+    let codingDelivery;
+    if (values.delivery.length) {
+      const { readCodingDelivery } = await import("./coding-delivery.mjs");
+      codingDelivery = await readCodingDelivery(resolve(values.delivery[0]));
+    }
+    observation = observeFactory({ events, runs, codingDelivery });
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(2);
@@ -169,6 +181,12 @@ if (command === "dispatch") {
   console.log(json ? JSON.stringify(result, null, 2) : formatReplayResult(result));
   // A result nobody may claim is not a passing command.
   if (result.verdict === "invalid" || result.verdict === "insufficient-evidence") process.exitCode = 1;
+  // A valid descriptive result is not necessarily positive evidence. The
+  // experiment gate is opt-in so reporting remains backward compatible.
+  if (requireImprovement && result.verdict !== "improved") {
+    console.error(`Improvement is unproven: ${result.verdict}`);
+    process.exitCode = 1;
+  }
 } else {
   console.error(usage());
   process.exit(2);

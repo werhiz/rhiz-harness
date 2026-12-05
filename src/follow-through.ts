@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { projectBoard } from "./board.js";
+import { candidateUnproduced, projectBoard } from "./board.js";
 import { CrewMissionSchema, CrewSupervisor, type CrewRunHandle, type CrewSupervisorOptions } from "./crew.js";
 import type { EventLedger } from "./ledger.js";
 import { summarizeOperatorWork } from "./operator.js";
+import { decideDeliveryHorizon, type DeliveryHorizonObservation } from "./horizon.js";
 import { streamIdForWork } from "./refiner.js";
 import { TimestampSchema, type HarnessEvent } from "./schemas.js";
 import { DesignContinuityPolicySchema, withDesignContinuity } from "./design-intelligence.js";
@@ -97,6 +98,8 @@ function projectFollowThrough(assignment: FollowThroughAssignment, events: reado
         action = "resolve"; reason = "Independent verification or review failed; an explicit repair decision is required";
       } else if (status.nextAction === "review") {
         action = "review"; reason = status.nextActionReason;
+      } else if (attempts.some(attempt => attempt.contractRevision === board.contractRevision) && candidateUnproduced(board) !== null) {
+        action = "resolve"; reason = status.nextActionReason;
       } else if (attempts.some(attempt => attempt.state === "finished" && attempt.contractRevision === board.contractRevision)) {
         action = "verify"; reason = "Worker execution finished; verification or an explicit repair decision is required";
       } else if (attempts.length >= board.contract.workerPolicy.maxAttempts) {
@@ -148,7 +151,11 @@ export interface FollowThroughCycle {
  * The host schedules ticks and owns verification, integration, and communication.
  */
 export class FollowThroughSupervisor {
-  constructor(readonly options: Omit<CrewSupervisorOptions, "plan" | "correlationId">) {}
+  constructor(readonly options: Omit<CrewSupervisorOptions, "plan" | "correlationId"> & {
+    /** Deployment-aware hosts supply a fresh complete read. No observer is
+     * required for standalone work without a delivery destination. */
+    observeDelivery?: () => Promise<DeliveryHorizonObservation | null>;
+  }) {}
 
   async cycle(input: readonly FollowThroughAssignment[], maxDispatches = 1): Promise<FollowThroughCycle> {
     const planned = assignments(input);
@@ -159,6 +166,7 @@ export class FollowThroughSupervisor {
       const now = this.options.now ?? (() => new Date().toISOString());
       const items = await inspectFollowThrough(this.options.ledger, planned, now());
       let dispatched = 0;
+      const held = new Map<string, string>();
       for (const item of items) {
         if (item.action !== "dispatch" || dispatched >= maxDispatches) continue;
         const assignment = planned.find(candidate => candidate.mission.work.id === item.workId)!;
@@ -169,6 +177,15 @@ export class FollowThroughSupervisor {
         if (board.contract && JSON.stringify(board.contract) !== JSON.stringify(assignment.mission.work)) {
           errors.push({ workId: item.workId, reason: "Assignment differs from canonical Work; refresh the assignment" });
           continue;
+        }
+        // GUARD follow-through/delivery-pressure-refuses-new-ship
+        if (assignment.mission.work.type === "SHIP" && Object.keys(board.attempts).length === 0 && this.options.observeDelivery) {
+          const observation = await Promise.resolve().then(() => this.options.observeDelivery!()).catch(() => null);
+          const delivery = decideDeliveryHorizon(observation, Date.parse(TimestampSchema.parse(now())));
+          if (delivery.action !== "build") {
+            held.set(item.workId, `Delivery: ${delivery.action}. ${delivery.reason}`);
+            continue;
+          }
         }
         dispatched += 1;
         try {
@@ -192,7 +209,14 @@ export class FollowThroughSupervisor {
           errors.push({ workId: item.workId, reason: error instanceof Error ? error.message : String(error) });
         }
       }
-      return { items: await inspectFollowThrough(this.options.ledger, planned, now()), runs, errors };
+      const refreshed = await inspectFollowThrough(this.options.ledger, planned, now());
+      return {
+        items: refreshed.map(item => item.action === "dispatch" && held.has(item.workId)
+          ? { ...item, action: "resolve" as const, reason: held.get(item.workId)! }
+          : item),
+        runs,
+        errors,
+      };
     });
   }
 }

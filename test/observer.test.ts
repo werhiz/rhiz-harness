@@ -512,3 +512,17 @@ test("threshold checks use exact completion counts instead of rounded rates", ()
   assert.equal(only(boundary.findings, "cohort-gap").length, 1,
     "an exact one-fifth gap must meet its threshold");
 });
+
+test("programmatic coding observations count unique canonical PRs and reject inconsistent receipts", () => {
+  const pull = { url: "https://github.com/Example/Project/pull/4", sha: "a".repeat(40),
+    mergedAt: "2026-01-01T12:00:00Z" };
+  const evidence = { start: "2026-01-01T00:00:00Z", end: "2026-01-02T00:00:00Z",
+    sessions: 1, humanMessages: 1, coverage: "complete" as const, mergedPullRequests: [pull] };
+  const score = (...pulls: typeof pull[]) =>
+    observeFactory({ codingDelivery: { ...evidence, mergedPullRequests: pulls } }).codingDelivery;
+  assert.equal(score(pull, { ...pull, url: pull.url.toLowerCase() })?.mergedPRsPerMessage, 1);
+  assert.equal(score(pull, { ...pull, url: pull.url + "2" })?.mergedPRsPerMessage, 2);
+  assert.throws(() => score(pull, { ...pull, sha: "b".repeat(40) }), /Conflicting receipts/);
+  assert.throws(() => score({ ...pull, mergedAt: evidence.end }), /outside/);
+  assert.throws(() => score({ ...pull, url: "https://github.com/example/project/issues/4" }));
+});

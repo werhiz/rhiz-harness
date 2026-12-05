@@ -521,7 +521,7 @@ Rhiz Harness candidate release
 
 North Star:
 
-> Human interventions per independently verified successful outcome.
+> Merged PRs per human message for coding delivery. Human interventions per independently verified outcome across all Work.
 
 Supporting metrics:
 

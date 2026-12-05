@@ -225,6 +225,14 @@ test("operator CLI: start, status, review, accept, and the Router learns from th
 
     // 6. a second Work in the same repository sees the first Work's accepted Ledger.
     const second = f.writeWork("work:operator-two", false);
+    const catalog = join(f.root, "workers.json");
+    writeFileSync(catalog, JSON.stringify([{ workerId: credited.workerId, role: "shipper", model: "test",
+      displayName: "Test worker", supportedWorkTypes: ["SHIP"], maxContextTokens: 8000, costPer1kTokensUsd: 0.01, avgLatencyMs: 1 }]));
+    const preview = cliRun(f, ["route", "--contract", second.contract, "--workers", catalog, "--json"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.equal(json(preview).selected.evidence.outcomeCosts.acceptedWorks, 1);
+    assert.equal(json(cliRun(f, ["status", "--json"])).works.length, 1);
+
     const startedTwo = cliRun(f, ["start", "--contract", second.contract, "--verify", second.verify, "--json"]);
     assert.equal(startedTwo.status, 0, `second start failed:\n${startedTwo.stderr}`);
     const twoJson = json(startedTwo);
@@ -401,6 +409,13 @@ test("operator CLI refuses a provider pass contradicted by critical findings", (
     const started = cliRun(f, ["start", "--contract", w.contract, "--verify", w.verify, "--json"]);
     assert.equal(started.status, 0, started.stderr);
     const path = f.reviewer("contradictory-review.sh", "pass");
+    const malformed = JSON.stringify({ status: "pass", summary: "looks good", findings: [{ severity: "critical" }] });
+    writeFileSync(path, `#!/bin/sh\ncat >/dev/null\nprintf '%s' '${malformed}'\n`);
+    chmodSync(path, 0o755);
+    const rejected = cliRun(f, ["review", id, "--reviewer-command", path, "--json"]);
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /malformed findings/);
+    assert.equal(json(cliRun(f, ["status", id, "--json"])).works[0].review.count, 0);
     const verdict = JSON.stringify({
       status: "pass", summary: "looks good",
       findings: [{ severity: "critical", summary: "src/arm.txt:1 silently loses data" }],

@@ -98,6 +98,58 @@ test("replay exits nonzero when the result may not be claimed", () => {
   }
 });
 
+test("require-improvement accepts only a positive replay verdict and leaves reporting unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "rhiz-factory-improvement-"));
+  try {
+    const experiment = {
+      schema: "rhiz-harness-replay-experiment/v1",
+      id: "replay:strict",
+      hypothesis: "the candidate improves verified completion",
+      benchmarkCaseIds: ["case:1"],
+      permittedDifferences: ["model"],
+      candidateControls: { model: "model-b" },
+      trialsPerArm: 1,
+    };
+    const spec = join(root, "experiment.json");
+    const pairs = join(root, "pairs.json");
+    writeFileSync(spec, JSON.stringify(experiment));
+    const args = ["replay", "--experiment", spec, "--pairs", pairs, "--json"];
+    for (const [baseline, candidate, expected] of [
+      [false, true, "improved"],
+      [true, true, "no-difference"],
+      [true, false, "regressed"],
+    ] as const) {
+      writeFileSync(pairs, JSON.stringify([{
+        baseline: benchRun({ variantId: "baseline", verified: baseline }),
+        candidate: benchRun({ variantId: "candidate", model: "model-b", verified: candidate }),
+      }]));
+      const report = factory(args);
+      assert.equal(report.status, 0, report.stderr);
+      const gated = factory([...args, "--require-improvement"]);
+      assert.equal(gated.status, expected === "improved" ? 0 : 1, gated.stderr);
+      assert.equal(JSON.parse(gated.stdout).verdict, expected);
+      assert.deepEqual(JSON.parse(gated.stdout), JSON.parse(report.stdout));
+      if (expected !== "improved") assert.match(gated.stderr, /Improvement is unproven/);
+    }
+    writeFileSync(pairs, "[]");
+    const missing = factory([...args, "--require-improvement"]);
+    assert.equal(missing.status, 1);
+    assert.equal(JSON.parse(missing.stdout).verdict, "insufficient-evidence");
+    writeFileSync(pairs, JSON.stringify([{
+      baseline: benchRun({ variantId: "baseline", verified: false, attemptIds: ["attempt:duplicate"] }),
+      candidate: benchRun({ variantId: "candidate", model: "model-b", attemptIds: ["attempt:duplicate"] }),
+    }]));
+    const invalid = factory([...args, "--require-improvement"]);
+    assert.equal(invalid.status, 1);
+    assert.equal(JSON.parse(invalid.stdout).verdict, "invalid");
+    const wrongCommand = factory(["observe", "--require-improvement"]);
+    assert.equal(wrongCommand.status, 2);
+    assert.match(wrongCommand.stderr, /unknown argument/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("no command prints usage and exits 2", () => {
   const result = factory([]);
   assert.equal(result.status, 2);
@@ -240,6 +292,65 @@ test("runs directory reports skipped files and empty JSON members", () => {
     assert.equal(missing.status, 2);
     assert.match(missing.stderr, /empty\.json contains no benchmark runs/);
     assert.equal(missing.stdout, "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("coding delivery counts distinct visible human turns and confirmed main merges in the window", () => {
+  const root = mkdtempSync(join(tmpdir(), "rhiz-coding-delivery-"));
+  try {
+    const t = Date.parse("2026-01-01T00:00:00Z") / 1000;
+    const message = (id: string, role: string, time: number, hidden = false) =>
+      ({ message: { id, author: { role }, create_time: time, metadata: { is_visually_hidden_from_conversation: hidden } } });
+    const transcript = [
+      { id: "first", mapping: { a: message("u1", "user", t), b: message("a1", "assistant", t),
+        c: message("hidden", "user", t, true), d: message("u2", "user", t + 10),
+        e: message("future", "user", t + 86400) } },
+      { id: "no-pr", mapping: { a: message("u1", "user", t), b: message("u3", "user", t + 20) } },
+    ];
+    const file = join(root, "cohort.json");
+    const prefix = "https://github.com/example/project/pull/";
+    const cohort = {
+      start: "2026-01-01T00:00:00Z", end: "2026-01-02T00:00:00Z",
+      transcript: "chat.json", coverage: "complete",
+      sessions: [{ conversationId: "first", pullRequests: [1, 1, 2, 3, 4, 5].map(n => prefix + n) },
+        { conversationId: "no-pr", pullRequests: [] }],
+    };
+    writeFileSync(join(root, "chat.json"), JSON.stringify(transcript));
+    writeFileSync(file, JSON.stringify(cohort));
+    // Exercise the normal gh subprocess and field contract without network or credentials.
+    writeFileSync(join(root, "gh"), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.slice(0, 3).join(" ") !== "api --hostname github.com") process.exit(2);
+const n = Number(args[3].split("/").pop());
+if (process.env.FAIL_FORGE) process.exit(1);
+console.log(JSON.stringify({url: "${prefix}" + n, base: n === 2 ? "staging" : "main",
+  merged: n !== 3, mergedAt: n === 3 ? null : n === 4 ? "2026-01-02T00:00:00Z" : n === 5 ? "2025-12-31T00:00:00Z" : "2026-01-01T12:00:00Z",
+  sha: n === 3 ? null : "a".repeat(40)}));
+`, { mode: 0o755 });
+    const observe = (fail = false) => spawnSync(process.execPath, [SCRIPT, "observe", "--delivery", file, "--json"], {
+      encoding: "utf8", env: { ...process.env, PATH: root + ":" + process.env.PATH, FAIL_FORGE: fail ? "1" : "" },
+    });
+    let result = observe();
+    assert.equal(result.status, 0, result.stderr);
+    let metric = JSON.parse(result.stdout).codingDelivery;
+    assert.equal(metric.humanMessages, 3);
+    assert.deepEqual(metric.mergedPullRequests.map((p: { url: string }) => p.url), [prefix + 1]);
+    assert.equal(metric.mergedPRsPerMessage, 1 / 3);
+    assert.notEqual(observe(true).status, 0);
+
+    writeFileSync(file, JSON.stringify({ ...cohort, coverage: "partial" }));
+    assert.equal(JSON.parse(observe().stdout).codingDelivery.mergedPRsPerMessage, null);
+    writeFileSync(file, JSON.stringify({ ...cohort, sessions: [cohort.sessions[1]] }));
+    metric = JSON.parse(observe().stdout).codingDelivery;
+    assert.equal(metric.mergedPRsPerMessage, 0);
+    writeFileSync(file, JSON.stringify({ ...cohort, start: "2025-10-01T00:00:00Z", end: "2025-10-02T00:00:00Z" }));
+    assert.equal(JSON.parse(observe().stdout).codingDelivery.mergedPRsPerMessage, null);
+    writeFileSync(join(root, "chat.json"), JSON.stringify(transcript.slice(1)));
+    result = observe();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /registered session is missing/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

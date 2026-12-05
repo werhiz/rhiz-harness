@@ -158,6 +158,13 @@ export interface ActiveCheckProjection {
   id: string;
   contractRevision: number;
   actor: ActorRef;
+  /** Set only by review.finding events; verification does not use it. */
+  blockingFinding?: true;
+}
+
+/** A review cannot pass while its own findings identify a blocking defect. */
+export function isBlockingReviewSeverity(severity: string): boolean {
+  return severity === "high" || severity === "critical";
 }
 
 export interface ProjectionViolation {
@@ -1142,6 +1149,9 @@ export function projectEvent(input: BoardProjection, event: HarnessEvent): Board
       if (!active || active.id !== event.payload.reviewId || active.actor.id !== event.actor.id) {
         return violation(board, event, "review-not-active", `review finding ${event.payload.reviewId} does not match the active review lifecycle`);
       }
+      if (isBlockingReviewSeverity(event.payload.severity)) {
+        board = { ...board, activeReview: { ...active, blockingFinding: true } };
+      }
       break;
     }
     case "review.result": {
@@ -1162,7 +1172,8 @@ export function projectEvent(input: BoardProjection, event: HarnessEvent): Board
             reviewId: event.payload.reviewId,
             contractRevision: event.payload.contractRevision,
             actor: event.actor,
-            status: event.payload.status,
+            // A raw provider claim is not stronger evidence than its findings.
+            status: active.blockingFinding ? "fail" : event.payload.status,
           },
         ],
       };
