@@ -160,3 +160,42 @@ test("reopened durable Ledger prevents duplicate dispatch across coordinator res
     } finally { await reopened.close(); }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("a deployment-aware supervisor does not start new SHIP Work while delivery is behind", async () => {
+  const fixture = setup();
+  const ship = FollowThroughAssignmentSchema.parse({
+    ...assignment("work:ship"),
+    mission: { work: work({ id: "work:ship" }), workspace: { strategy: "fresh", mode: "isolated-write" } },
+  });
+  const supervisor = new FollowThroughSupervisor({
+    ...fixture.options,
+    observeDelivery: async () => ({
+      observedAtMs: Date.parse(now), mainHealth: "green", release: "due",
+      openChanges: 1, readyChanges: 0, oldestOpenAgeMs: 1,
+    }),
+  });
+  const result = await supervisor.cycle([ship]);
+  assert.equal(result.items[0]!.action, "resolve");
+  assert.match(result.items[0]!.reason, /Delivery: release/);
+  assert.deepEqual(fixture.started, []);
+  assert.deepEqual(await fixture.ledger.replay(streamIdForWork("work:ship")), []);
+  // Read-only Work remains possible while delivery is blocked.
+  const next = await supervisor.cycle([assignment("work:read")]);
+  assert.deepEqual(fixture.started, ["work:read"]);
+  for (const run of next.runs) await run.close();
+});
+
+test("delivery observation failure holds new SHIP before worker or workspace effects", async () => {
+  const fixture = setup();
+  const ship = FollowThroughAssignmentSchema.parse({
+    ...assignment("work:ship"),
+    mission: { work: work({ id: "work:ship" }), workspace: { strategy: "fresh", mode: "isolated-write" } },
+  });
+  const supervisor = new FollowThroughSupervisor({
+    ...fixture.options, observeDelivery: async () => { throw new Error("unavailable"); },
+  });
+  const result = await supervisor.cycle([ship]);
+  assert.match(result.items[0]!.reason, /Delivery: hold/);
+  assert.deepEqual(fixture.started, []);
+  assert.equal(result.runs.length, 0);
+});
