@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assertHorizonAllowsWrite, decideHorizon } from "../src/horizon.js";
+import { assertHorizonAllowsWrite, decideHorizon, decideDeliveryHorizon, DELIVERY_HORIZON_LIMITS, type DeliveryHorizonObservation } from "../src/horizon.js";
 import type { IntegrationHorizonBaseline } from "../src/horizon.js";
 import { IntegrationHorizonExceededError, type IntegrationHorizonSignals } from "../src/integration.js";
 
@@ -83,4 +83,37 @@ test("review never forgives 48h divergence age, even with a generous size anchor
   const decision = decideHorizon({ ...clean, diffLines: 1_000, divergenceAgeMs: 48 * 60 * 60 * 1000 }, undefined, { anchorDiffLines: 10_000 });
   assert.equal(decision.kind, "tripped");
   assert.throws(() => assertHorizonAllowsWrite(decision), IntegrationHorizonExceededError);
+});
+
+const clock = 1_000_000_000;
+const delivered: DeliveryHorizonObservation = {
+  observedAtMs: clock, mainHealth: "green", release: "current",
+  openChanges: 0, readyChanges: 0, oldestOpenAgeMs: 0,
+};
+
+test("delivery horizon drains ready and unreleased work before new implementation", () => {
+  const route = (patch: Partial<DeliveryHorizonObservation>) => decideDeliveryHorizon({ ...delivered, ...patch }, clock).action;
+  assert.equal(route({}), "build");
+  assert.equal(route({ release: "due" }), "release");
+  assert.equal(route({ release: "failed" }), "repair");
+  assert.equal(route({ mainHealth: "red", release: "due" }), "repair");
+  assert.equal(route({ release: "in-progress" }), "hold");
+  assert.equal(route({ mainHealth: "unknown" }), "hold");
+  assert.equal(route({ release: "unknown" }), "hold");
+  assert.equal(route({ openChanges: 1, readyChanges: 1 }), "integrate");
+  assert.equal(route({ openChanges: DELIVERY_HORIZON_LIMITS.maxOpenChanges }), "integrate");
+  assert.equal(route({ openChanges: 1, oldestOpenAgeMs: DELIVERY_HORIZON_LIMITS.maxOpenAgeMs }), "integrate");
+  assert.equal(route({ openChanges: DELIVERY_HORIZON_LIMITS.maxOpenChanges - 1, oldestOpenAgeMs: DELIVERY_HORIZON_LIMITS.maxOpenAgeMs - 1 }), "build");
+  assert.equal(route({ release: "due", openChanges: 3, readyChanges: 1 }), "release");
+});
+
+test("stale, incomplete or inconsistent observations never admit new implementation", () => {
+  for (const observation of [
+    null, { ...delivered, observedAtMs: clock + 1 },
+    { ...delivered, observedAtMs: clock - DELIVERY_HORIZON_LIMITS.maxObservationAgeMs },
+    { ...delivered, openChanges: -1 }, { ...delivered, openChanges: Number.NaN },
+    { ...delivered, readyChanges: 1 }, { ...delivered, oldestOpenAgeMs: 1 },
+    { ...delivered, mainHealth: "maybe" } as unknown as DeliveryHorizonObservation,
+    { ...delivered, release: undefined } as unknown as DeliveryHorizonObservation,
+  ]) assert.equal(decideDeliveryHorizon(observation, clock).action, "hold");
 });
