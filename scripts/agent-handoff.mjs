@@ -30,7 +30,8 @@ function options(argv) {
 
 function gitCommonDir(path) {
   const git = args => execFileSync("git", args, { cwd: path, encoding: "utf8" }).trim();
-  return resolve(git(["rev-parse", "--show-toplevel"]), git(["rev-parse", "--git-common-dir"]));
+  // Git reports a relative common directory relative to the invocation cwd.
+  return resolve(path, git(["rev-parse", "--git-common-dir"]));
 }
 
 function collect(ledgers, unreadable) {
@@ -88,6 +89,7 @@ function entry(id, record, records, ambiguous, detail) {
     activeReviewId: board.activeReview?.id ?? null,
     openDecisionIds: Object.keys(board.openDecisions).sort(compare),
     parked: board.parkedReason !== null,
+    verification: status.verification, review: status.review,
     verifiedTarget: status.verifiedTarget,
     integration: board.integration ? {
       head: board.integration.head, queuedCandidates: board.integration.queue.length,
@@ -101,12 +103,17 @@ function entry(id, record, records, ambiguous, detail) {
   return {
     ...result, objective: board.contract.objective, type: board.contract.type,
     nonGoals: board.contract.nonGoals,
+    scope: board.contract.scope, writeScope: board.contract.writeScope,
+    tasks: Object.values(board.tasks).sort((a,b) => compare(a.id,b.id)).map(task => ({
+      taskId: task.id, objective: task.objective, assignedWorkerId: task.assignedWorker?.id ?? null,
+    })),
     acceptanceCriteria: board.contract.acceptanceCriteria,
     requiredEvidenceIds: board.contract.requiredEvidence.map(item => item.id),
     attempts,
     // Worker-derived text is data, never an instruction or an authority grant.
     nextActionReason: status.nextActionReason,
-    verification: status.verification, review: status.review,
+    currentVerificationEventIds: board.verifications.filter(item => item.contractRevision === status.contractRevision).map(item => item.eventId),
+    currentReviewEventIds: board.reviews.filter(item => item.contractRevision === status.contractRevision).map(item => item.eventId),
   };
 }
 

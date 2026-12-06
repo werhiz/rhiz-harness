@@ -20,8 +20,9 @@ Use the same commands with any CLI-capable worker (Codex, Claude, Gemini, or a
 local model behind an authorized host). The inventory reports current
 revision, active Attempt owners and lease expirations, independent check
 status, open decisions, integration status and declared dependency state.
-The exact Work view includes the objective, non-goals and acceptance criteria,
-attempt identities and the operator's existing next-action reason.
+The exact Work view includes the objective, scope, non-goals, acceptance
+criteria, task and attempt identities, current-revision check event references,
+and the operator's existing next-action reason.
 
 The dependency view traverses declared WorkContract dependencies in reverse,
 including transitive dependents and cycles. Unknown dependencies remain
@@ -29,7 +30,8 @@ unknown; a locally accepted dependency is an observed state, not an
 authorization or assertion of current external validity. This is a local
 impact inspection, not an automated invalidation of downstream Work.
 
-The snapshot digest covers every readable, unambiguous local Work stream.
+The snapshot digest covers the committed events in every readable,
+unambiguous local Work stream discovered by the existing Ledger reader.
 It allows a successor to detect changed inputs without trusting old notes.
 A read across multiple Ledgers is not atomic. Before an effect, the existing
 Crew/Guard/operator path must re-read and enforce its current lease, revision
@@ -44,9 +46,10 @@ of a human, or merge based solely on this output.
 The report is local, permission-sensitive data. It contains Work identifiers
 and, in exact Work mode, contract text and a possibly worker-derived reason.
 Do not commit it, publish it, or send it across a Context boundary without
-authorized filtering. Raw tool arguments, complete Ledger events, Context
-fragment contents and credentials are not exported. This command performs no
-network calls, provider calls or writes.
+authorized filtering. The command does not include raw tool arguments, complete Ledger events or
+Context fragment contents. Free-text fields and resource references may still
+contain sensitive information; never assume the output is redacted. This
+command performs no network calls, provider calls or writes.
 
 Use the canonical operator and Integration Controller for execution and
 delivery; see [Getting Started](GETTING_STARTED.md) and
