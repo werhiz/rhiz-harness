@@ -142,6 +142,25 @@ providers establish control flow only; this new size capability requires fresh
 independent exact-candidate, hosted and production-sized actual-provider proof
 before integration or installation.
 
+The first production-source native review correctly refused a mechanically cut
+part: it saw the original release source without its accepted-main and projected
+counterparts. Ordered byte coverage alone did not make that part semantically
+judgeable. Comparison-complete planning now keeps adjacent source versions in
+one input when a lossless representation fits the unchanged ceiling. It supplies
+one complete base file and explicit literal insertions and zero-based, half-open
+base-line copies for every version. The host reconstructs each version and checks
+its exact identity and bytes before invoking the reviewer. Absent files remain
+explicit. Ordered retained ranges still contain every original byte.
+
+Each such part must judge preservation and repair scope for its complete file
+comparisons. The separate final review retains responsibility for the complete
+proposal, cross-file behavior and all required criteria. It receives all actual
+part decisions and can refuse despite every part passing. A representation that
+does not fit falls back to the existing bounded plan and its honest refusal when
+context is insufficient. The size, deadline, observation custody and acceptance
+requirements above are unchanged. Local reconstruction is not semantic review;
+fresh native review must still establish that this presentation is usable.
+
 
 Independent review of the first multipart draft found that local part logs alone
 could not reconstruct the final semantic input after a fresh fetch. It also

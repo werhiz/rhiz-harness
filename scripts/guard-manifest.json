@@ -241,7 +241,7 @@
     },
     {
       "id": "disposable/an-unresolvable-symlink-refuses-the-derivative",
-      "why": "A broken or cyclic link has no kernel witness of where it lands, and computing where it WOULD land means reimplementing partial path resolution — a clever containment proof that will eventually be wrong. Without this refusal a broken link whose target would land outside is accepted on no evidence at all.",
+      "why": "A broken or cyclic link has no kernel witness of where it lands, and computing where it WOULD land means reimplementing partial path resolution \u2014 a clever containment proof that will eventually be wrong. Without this refusal a broken link whose target would land outside is accepted on no evidence at all.",
       "file": "src/disposable.ts",
       "remove": "  throw new DerivativeLinkEscapeError(\n    unresolvable === \"ENOENT\"\n      ? `symlink ${relPath} -> ${target} is broken; where it would resolve once its target exists cannot be proven, so the derivative is refused`\n      : `symlink ${relPath} -> ${target} cannot be resolved by the kernel (${unresolvable}); a link with no kernel witness of where it lands cannot be proven contained`,\n    relPath,\n    target,\n  );\n",
       "testFile": "dist/test/disposable-symlinks.test.js"
@@ -395,14 +395,14 @@
     },
     {
       "id": "crew/dependency-output-is-not-spliced-into-objective",
-      "why": "Constitution §9 forbids prompt text as an enforcement boundary. A SHIP worker's free-text summary must not reach a downstream worker's instruction channel; the only path is the typed TaintedAttachment array, which the adapter renders as fenced data (#15).",
+      "why": "Constitution \u00a79 forbids prompt text as an enforcement boundary. A SHIP worker's free-text summary must not reach a downstream worker's instruction channel; the only path is the typed TaintedAttachment array, which the adapter renders as fenced data (#15).",
       "file": "src/crew.ts",
       "remove": "        taintedAttachments: missionContext.taintedAttachments,\n",
       "testFile": "dist/test/crew.test.js"
     },
     {
       "id": "crew/attempt-respects-deadline",
-      "why": "Constitution §10 requires bounded worker lifecycle waits alongside PID checks. Startup, result/observation lifecycle, SHIP authority preflight, post-result snapshot, and cancellation cleanup must all respect the attempt deadline; late startup handles or observations must not revive a closed Attempt. Removing this append omits the durable deadline failure required by the lifecycle regression.",
+      "why": "Constitution \u00a710 requires bounded worker lifecycle waits alongside PID checks. Startup, result/observation lifecycle, SHIP authority preflight, post-result snapshot, and cancellation cleanup must all respect the attempt deadline; late startup handles or observations must not revive a closed Attempt. Removing this append omits the durable deadline failure required by the lifecycle regression.",
       "file": "src/crew.ts",
       "remove": "        await append(\n          \"attempt.failed\",\n          { reason: `attempt deadline ${attemptDeadlineAt} exceeded at ${deadlineObservedAt}`, recoverable: false,\n            ...(result?.observedUsage ? { observedUsage: result.observedUsage } : {}) },\n          { taskId, attemptId, actor: workerActor },\n          deadlineObservedAt,\n        );\n",
       "testFile": "dist/test/crew-deadline.test.js"
@@ -654,7 +654,7 @@
     },
     {
       "id": "integration/convergence-producer-does-not-review",
-      "why": "The actual native producer refused packaging when a shared objective assigned it the independent reviewer’s packet inspection; producer and reviewer responsibilities must stay distinct.",
+      "why": "The actual native producer refused packaging when a shared objective assigned it the independent reviewer\u2019s packet inspection; producer and reviewer responsibilities must stay distinct.",
       "file": "adapters/git/governed-convergence-policy.ts",
       "remove": "Artifact producer only: ",
       "testFile": "dist/test/governed-convergence-policy.test.js"
@@ -889,6 +889,20 @@
       "file": "scripts/horizon.mjs",
       "remove": "  writeFileSync(packetPath, stable(packet), { mode: 0o600, flag: \"wx\" });\n",
       "testFile": "dist/test/horizon-input-retention.test.js"
+    },
+    {
+      "id": "operator/review-comparison-exact-source-bytes",
+      "why": "Lossless source comparisons must reject altered bytes rather than let compressed presentation certify a different source version.",
+      "file": "scripts/rhiz-harness.mjs",
+      "remove": "    if (actual !== content) throw new Error(\"source comparison bytes differ\");\n",
+      "testFile": "dist/test/operator-review-coverage.test.js"
+    },
+    {
+      "id": "operator/review-comparison-keeps-source-legs",
+      "why": "A large three-way file must be compared with all its source legs in one bounded semantic input when its complete lossless representation fits.",
+      "file": "scripts/rhiz-harness.mjs",
+      "remove": "  if (comparisons) return comparisons;\n",
+      "testFile": "dist/test/operator-review-coverage.test.js"
     }
   ]
 }
