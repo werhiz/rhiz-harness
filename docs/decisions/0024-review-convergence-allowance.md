@@ -161,6 +161,18 @@ context is insufficient. The size, deadline, observation custody and acceptance
 requirements above are unchanged. Local reconstruction is not semantic review;
 fresh native review must still establish that this presentation is usable.
 
+A second native refusal exposed a changed consumer whose release helper was in
+another part. Complete file comparisons alone did not establish dependency
+completeness. A bounded native Codex Judge diagnosis recommended keeping those
+comparisons together. The planner now treats references to other supplied files
+in quoted relative paths across all source versions as indivisible intervals.
+It preserves the original evidence order and flushes before such an interval
+rather than splitting it. This is conservative packing assistance, not a complete
+import-graph claim; dynamic, aliased or otherwise unresolved dependencies still
+require semantic inspection and refusal where necessary. An oversized interval
+does not enlarge the ceiling or acquire a passing verdict. Actual part and final
+judgments remain mandatory.
+
 
 Independent review of the first multipart draft found that local part logs alone
 could not reconstruct the final semantic input after a fresh fetch. It also

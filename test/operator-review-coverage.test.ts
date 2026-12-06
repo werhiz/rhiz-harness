@@ -74,3 +74,54 @@ test("operator CLI: large three-way files stay comparison-complete inside the ex
     }
   }
 });
+
+
+test("operator CLI: a changed consumer and provider stay together across the greedy boundary", async () => {
+  const { reviewPartPlan, assertReviewPartCoverage } = await import(new URL(cli, "file:").href);
+  const packet = { label: "packet", path: "artifact.json", content: "{}" };
+  const bodies: Array<{ label: string; path: string; content: string; blob?: string; digest?: string }> = [packet];
+  for (const [path, count] of [["independent.mts", 1700], ["consumer.mts", 20], ["provider.mts", 1700]] as const) {
+    const base = Array.from({ length: count }, (_, i) => `const row${i} = '${path} ${"source ".repeat(9)}';\n`).join("");
+    for (const label of ["original", "accepted-main", "projected"]) {
+      const reference = path === "consumer.mts" && label === "accepted-main" ? 'import { helper } from "./provider.mjs";\n' : "";
+      const content = reference + base;
+      bodies.push({ label: `${label}:${path}`, path, content, blob: createHash("sha1").update(content).digest("hex"), digest: createHash("sha256").update(content).digest("hex") });
+    }
+  }
+  const material = { text: JSON.stringify(bodies), bodies, integration: packet, partContext: packet, evidence: { digest: "c".repeat(64) } };
+  const plan = reviewPartPlan({ objective: "Preserve changed source and its dependency", acceptanceCriteria: [], nonGoals: [] }, "", [], material);
+  assert.doesNotThrow(() => assertReviewPartCoverage(bodies, plan));
+  const consumer = plan.find((part: { ranges: Array<{ path: string }> }) => part.ranges.some(range => range.path === "consumer.mts"));
+  assert(consumer);
+  assert.equal(consumer.ranges.filter((range: { path: string }) => range.path === "provider.mts").length, 3,
+    "all provider versions must accompany the consumer, including a reference present only in accepted-main");
+  assert(plan.every((part: { prompt: string }) => Buffer.byteLength(part.prompt) <= 200_000));
+});
+
+test("operator CLI: literal-reference groups retain backward, transitive and index-module dependencies in order", async () => {
+  const { literalReferenceGroups } = await import(new URL(cli, "file:").href);
+  const unit = (path: string, content: string) => ({ ranges: [{ label: `accepted-main:${path}`, path, content }] });
+  const independent = unit("independent.mts", "");
+  const provider = unit("lib/provider/index.mts", "");
+  const bridge = unit("tools/bridge.mts", 'import "../lib/provider";');
+  const consumer = unit("tools/consumer.mts", 'import "./bridge.mjs";');
+  assert.deepEqual(literalReferenceGroups([independent, provider, bridge, consumer]), [[independent], [provider, bridge, consumer]]);
+});
+
+test("operator CLI: an oversized dependency group falls back without claiming a complete comparison", async () => {
+  const { reviewPartPlan, assertReviewPartCoverage } = await import(new URL(cli, "file:").href);
+  const packet = { label: "packet", path: "artifact.json", content: "{}" };
+  const bodies: Array<{ label: string; path: string; content: string }> = [packet];
+  for (const path of ["consumer.mts", "provider.mts"]) {
+    const base = Array.from({ length: 1900 }, (_, i) => `const row${i} = '${path} ${"source ".repeat(9)}';\n`).join("");
+    for (const label of ["original", "accepted-main", "projected"]) bodies.push({
+      label: `${label}:${path}`, path,
+      content: (path === "consumer.mts" ? 'import "./provider.mjs";\n' : "") + base,
+    });
+  }
+  const material = { text: JSON.stringify(bodies), bodies, integration: packet, partContext: packet, evidence: { digest: "c".repeat(64) } };
+  const plan = reviewPartPlan({ objective: "Judge the whole dependency", acceptanceCriteria: [], nonGoals: [] }, "", [], material);
+  assert.doesNotThrow(() => assertReviewPartCoverage(bodies, plan));
+  assert(plan.every((part: { prompt: string }) => Buffer.byteLength(part.prompt) <= 200_000));
+  assert.equal(plan.some((part: { prompt: string }) => part.prompt.includes("COMPARISON-COMPLETE PART REVIEW")), false);
+});

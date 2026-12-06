@@ -903,6 +903,13 @@
       "file": "scripts/rhiz-harness.mjs",
       "remove": "  if (comparisons) return comparisons;\n",
       "testFile": "dist/test/operator-review-coverage.test.js"
+    },
+    {
+      "id": "operator/review-comparison-keeps-dependent-source",
+      "why": "A changed consumer must not be separated from its supplied changed provider by a greedy input boundary, including references present only in accepted-main.",
+      "file": "scripts/rhiz-harness.mjs",
+      "remove": "            ends[first] = Math.max(ends[first], index, target);\n",
+      "testFile": "dist/test/operator-review-coverage.test.js"
     }
   ]
 }
