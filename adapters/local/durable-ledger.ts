@@ -3,6 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import {
   copyFile,
+  lstat,
   mkdir,
   open,
   readFile,
@@ -103,15 +104,18 @@ function safeError(error: unknown): string {
 }
 
 async function syncDirectory(path: string): Promise<void> {
-  let handle: FileHandle | undefined;
+  const handle = await open(path, fsConstants.O_RDONLY);
+  const failures: unknown[] = [];
   try {
-    handle = await open(path, fsConstants.O_RDONLY);
     await handle.sync();
-  } catch {
-    // Some platforms do not permit directory fsync. The data file itself is still synced.
-  } finally {
-    await handle?.close().catch(() => undefined);
+  } catch (error) {
+    failures.push(error);
   }
+  try { await handle.close(); } catch (error) { failures.push(error); }
+  // A synced file does not establish durability of its directory entry. An
+  // unsupported directory barrier is unproven durability too, never success.
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "Ledger directory sync failed");
 }
 
 async function writeAll(handle: FileHandle, value: Uint8Array): Promise<void> {
@@ -120,6 +124,16 @@ async function writeAll(handle: FileHandle, value: Uint8Array): Promise<void> {
     const result = await handle.write(value, offset, value.byteLength - offset, null);
     if (result.bytesWritten <= 0) throw new Error("ledger append wrote zero bytes");
     offset += result.bytesWritten;
+  }
+}
+
+async function publishDirectory(path: string): Promise<void> {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  // Retry must establish the barriers too: an existing ancestor may have been
+  // created by an earlier attempt whose parent publication failed.
+  for (let current = path; ; current = dirname(current)) {
+    await syncDirectory(current);
+    if (dirname(current) === current) break;
   }
 }
 
@@ -190,8 +204,7 @@ export class DurableEventLedger implements AuditableEventLedger {
     const snapshotsDirectory = join(directory, "snapshots");
     const now = rawOptions.now ?? (() => new Date().toISOString());
     const lockToken = randomUUID();
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    await mkdir(snapshotsDirectory, { recursive: true, mode: 0o700 });
+    await publishDirectory(snapshotsDirectory);
 
     const lockResult = await acquireLock(lockPath, filePath, lockToken, now);
     let handle: FileHandle | undefined;
@@ -221,8 +234,10 @@ export class DurableEventLedger implements AuditableEventLedger {
         openReport: report,
       });
     } catch (error) {
-      await handle?.close().catch(() => undefined);
-      await releaseLock(lockPath, lockToken).catch(() => undefined);
+      const failures: unknown[] = [error];
+      try { await handle?.close(); } catch (cleanupError) { failures.push(cleanupError); }
+      try { await releaseLock(lockPath, lockToken); } catch (cleanupError) { failures.push(cleanupError); }
+      if (failures.length > 1) throw new AggregateError(failures, "Ledger open and cleanup failed");
       throw error;
     }
   }
@@ -329,6 +344,7 @@ export class DurableEventLedger implements AuditableEventLedger {
     this.assertAccepting();
     if (state === undefined) throw new TypeError("snapshot state cannot be undefined");
     await this.#appendQueue;
+    this.assertWritable();
     const record = this.#streamRecords.get(streamId)?.at(-1);
     if (!record) throw new Error(`cannot snapshot empty stream ${streamId}`);
     const unsigned: Omit<LedgerSnapshot, "digest"> = {
@@ -343,16 +359,23 @@ export class DurableEventLedger implements AuditableEventLedger {
     const snapshot = LedgerSnapshotSchema.parse({ ...unsigned, digest: snapshotDigest(unsigned) });
     const destination = join(this.snapshotsDirectory, snapshotFileName(streamId));
     const temporary = `${destination}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${stableJson(snapshot)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    const temporaryHandle = await open(temporary, "r");
     try {
-      await temporaryHandle.sync();
-    } finally {
-      await temporaryHandle.close();
+      await writeFile(temporary, `${stableJson(snapshot)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      const temporaryHandle = await open(temporary, "r");
+      try {
+        await temporaryHandle.sync();
+      } finally {
+        await temporaryHandle.close();
+      }
+      await rename(temporary, destination);
+      await syncDirectory(this.snapshotsDirectory);
+      return snapshot;
+    } catch (error) {
+      const cleanup = await Promise.allSettled([temporary].map((path) => rm(path, { force: true })));
+      const failures = cleanup.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length) throw new AggregateError([error, ...failures], "Ledger temporary artifact cleanup failed");
+      throw error;
     }
-    await rename(temporary, destination);
-    await syncDirectory(this.snapshotsDirectory);
-    return snapshot;
   }
 
   async loadSnapshot(streamId: string): Promise<LedgerSnapshot | null> {
@@ -400,23 +423,31 @@ export class DurableEventLedger implements AuditableEventLedger {
   }
 
   async exportArchiveNow(destination: string): Promise<DurableLedgerArchiveReceipt> {
+    this.assertWritable();
     if (destination === this.directory) throw new Error("archive destination must differ from the live Ledger directory");
-    await mkdir(destination, { recursive: true, mode: 0o700 });
+    await publishDirectory(destination);
     const ledgerFile = join(destination, "events.jsonl");
     const receiptFile = join(destination, "audit-receipt.json");
     const tempLedger = `${ledgerFile}.${randomUUID()}.tmp`;
     const tempReceipt = `${receiptFile}.${randomUUID()}.tmp`;
-    await copyFile(this.filePath, tempLedger, fsConstants.COPYFILE_EXCL);
-    const ledgerHandle = await open(tempLedger, "r");
-    try { await ledgerHandle.sync(); } finally { await ledgerHandle.close(); }
-    const receipt = this.auditReceiptNow();
-    await writeFile(tempReceipt, `${stableJson(receipt)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    const receiptHandle = await open(tempReceipt, "r");
-    try { await receiptHandle.sync(); } finally { await receiptHandle.close(); }
-    await rename(tempLedger, ledgerFile);
-    await rename(tempReceipt, receiptFile);
-    await syncDirectory(destination);
-    return { ledger: receipt, ledgerFile, receiptFile };
+    try {
+      await copyFile(this.filePath, tempLedger, fsConstants.COPYFILE_EXCL);
+      const ledgerHandle = await open(tempLedger, "r");
+      try { await ledgerHandle.sync(); } finally { await ledgerHandle.close(); }
+      const receipt = this.auditReceiptNow();
+      await writeFile(tempReceipt, `${stableJson(receipt)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      const receiptHandle = await open(tempReceipt, "r");
+      try { await receiptHandle.sync(); } finally { await receiptHandle.close(); }
+      await rename(tempLedger, ledgerFile);
+      await rename(tempReceipt, receiptFile);
+      await syncDirectory(destination);
+      return { ledger: receipt, ledgerFile, receiptFile };
+    } catch (error) {
+      const cleanup = await Promise.allSettled([tempLedger, tempReceipt].map((path) => rm(path, { force: true })));
+      const failures = cleanup.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length) throw new AggregateError([error, ...failures], "Ledger temporary artifact cleanup failed");
+      throw error;
+    }
   }
 
   close(): Promise<void> {
@@ -460,20 +491,38 @@ async function acquireLock(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const handle = await open(lockPath, "wx", 0o600);
-      const owner: LockOwner = {
-        schema: "rhiz/ledger-lock/v1",
-        token,
-        pid: process.pid,
-        createdAt: now(),
-        ledgerPath,
-      };
+      const identity = await handle.stat();
+      const failures: unknown[] = [];
       try {
+        const owner: LockOwner = {
+          schema: "rhiz/ledger-lock/v1",
+          token,
+          pid: process.pid,
+          createdAt: now(),
+          ledgerPath,
+        };
         await handle.writeFile(`${stableJson(owner)}\n`, "utf8");
         await handle.sync();
-      } finally {
-        await handle.close();
+      } catch (error) { failures.push(error); }
+      try { await handle.close(); } catch (error) { failures.push(error); }
+      if (failures.length === 0) try {
+        await syncDirectory(dirname(lockPath));
+      } catch (error) { failures.push(error); }
+      if (failures.length > 0) {
+        // Partial JSON cannot establish token ownership. Use the identity of
+        // the exclusively created file, and preserve a replacement lock.
+        try {
+          const current = await lstat(lockPath);
+          if (current.dev === identity.dev && current.ino === identity.ino) {
+            await rm(lockPath);
+            await syncDirectory(dirname(lockPath));
+          }
+        } catch (cleanupError) {
+          if (!isRecord(cleanupError) || cleanupError.code !== "ENOENT") failures.push(cleanupError);
+        }
+        if (failures.length === 1) throw failures[0];
+        throw new AggregateError(failures, "Ledger lock publication failed");
       }
-      await syncDirectory(dirname(lockPath));
       return { recoveredStaleLock };
     } catch (error) {
       if (!isRecord(error) || error.code !== "EEXIST") throw error;
@@ -561,7 +610,8 @@ async function loadRecords(
   } catch (error) {
     if (!isRecord(error) || error.code !== "ENOENT") throw error;
     const handle = await open(filePath, "wx", 0o600);
-    await handle.close();
+    try { await handle.sync(); } finally { await handle.close(); }
+    await syncDirectory(dirname(filePath));
     return { records: [], repairedTailBytes: 0 };
   }
 
