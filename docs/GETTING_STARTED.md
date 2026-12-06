@@ -85,6 +85,13 @@ npm run proof:falsifiability
 npm run check:ci-parity
 ```
 
+## Recover Work context in any agent
+
+After the build, run `node scripts/agent-handoff.mjs --repo /path/to/target-repo`.
+Use `--work <exact-id>` for a focused handoff or `--affected-by <exact-id>` for
+reverse dependency inspection. See [Portable agent handoff](AGENT_HANDOFF.md)
+for snapshot semantics, authority boundaries and exit codes.
+
 ## Run the real Codex canary
 
 The canary proves a live Codex App Server worker can execute one bounded SHIP task through Crew and Guard, write only the contract-authorized path, record durable Guard evidence, and survive Ledger reopen.
