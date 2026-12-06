@@ -20,15 +20,27 @@ test("the packed package's installed CLI executes directly", (t) => {
   const packed = JSON.parse(execFileSync("npm", [
     "pack", "--ignore-scripts", "--json", "--pack-destination", directory,
   ], { cwd: ROOT, encoding: "utf8" })) as Array<{ filename: string }>;
-  const dependency = JSON.parse(execFileSync("npm", [
-    "pack", resolve(ROOT, "node_modules/zod"), "--ignore-scripts", "--json", "--pack-destination", directory,
+  // An empty-cache consumer must receive the actual locked runtime closure,
+  // including the local adapter's native binding and its resolver packages.
+  const lock = JSON.parse(readFileSync(resolve(ROOT, "package-lock.json"), "utf8")) as {
+    packages: Record<string, { dev?: boolean; version?: string }>;
+  };
+  const runtime = Object.entries(lock.packages).filter(([name, entry]) => name.startsWith("node_modules/") && !entry.dev);
+  assert.ok(runtime.length > 0, "the runtime dependency closure must not be empty");
+  for (const [name, entry] of runtime) {
+    const installed = JSON.parse(readFileSync(resolve(ROOT, name, "package.json"), "utf8")) as { version: string };
+    assert.equal(installed.version, entry.version, `${name} must match the committed lock`);
+  }
+  const dependencies = JSON.parse(execFileSync("npm", [
+    "pack", ...runtime.map(([name]) => resolve(ROOT, name)), "--ignore-scripts", "--json", "--pack-destination", directory,
   ], { cwd: ROOT, encoding: "utf8" })) as Array<{ filename: string }>;
+  assert.equal(dependencies.length, runtime.length);
   const consumer = resolve(directory, "consumer");
   mkdirSync(consumer);
   writeFileSync(resolve(consumer, "package.json"), '{"private":true}');
   execFileSync("npm", [
     "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", resolve(directory, "empty-cache"),
-    resolve(directory, dependency[0]!.filename),
+    ...dependencies.map((dependency) => resolve(directory, dependency.filename)),
     resolve(directory, packed[0]!.filename),
   ], { cwd: consumer, encoding: "utf8" });
   const output = execFileSync(resolve(consumer, "node_modules/.bin/rhiz-harness-repository-work"), ["--help"], {
