@@ -29,9 +29,15 @@ function options(argv) {
 }
 
 function gitCommonDir(path) {
-  const git = args => execFileSync("git", args, { cwd: path, encoding: "utf8" }).trim();
-  // Git reports a relative common directory relative to the invocation cwd.
-  return resolve(path, git(["rev-parse", "--git-common-dir"]));
+  // Hooks and other workers can export selectors for their own checkout.
+  // Discover this repository from the requested path, including linked worktrees.
+  const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_COMMON_DIR;
+  delete env.GIT_WORK_TREE;
+  return execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: path, env, encoding: "utf8",
+  }).replace(/\r?\n$/, "");
 }
 
 function collect(ledgers, unreadable) {

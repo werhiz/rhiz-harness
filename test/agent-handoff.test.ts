@@ -107,3 +107,25 @@ test("dependency cycles terminate and never report the root as its own dependent
     assert.deepEqual(result.data.works.map((item: { workId: string }) => item.workId), ["work:2"]);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test("inherited Git selectors cannot hide changes in the requested repository", async () => {
+  const target = fixture();
+  const other = fixture();
+  try {
+    const snapshot = target.invoke().data.snapshot;
+    await target.append("target", [created("work:target")]);
+    const nested = join(target.root, "nested");
+    mkdirSync(nested);
+    for (const selector of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"]) {
+      const env = { ...process.env, [selector]: selector === "GIT_WORK_TREE" ? other.root : join(other.root, ".git") };
+      const result = spawnSync(process.execPath, [cli, "--repo", nested, "--expect-snapshot", snapshot], { env, encoding: "utf8" });
+      assert.equal(result.status, 3, selector + ": " + result.stderr);
+      const handoff = JSON.parse(result.stdout);
+      assert.equal(handoff.stale, true);
+      assert.deepEqual(handoff.works.map((item: { workId: string }) => item.workId), ["work:target"]);
+    }
+  } finally {
+    rmSync(other.root, { recursive: true, force: true });
+    rmSync(target.root, { recursive: true, force: true });
+  }
+});
