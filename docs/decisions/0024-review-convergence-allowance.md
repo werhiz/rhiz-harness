@@ -235,6 +235,16 @@ simulated pre-provider I/O stall shows a possible phase miss, not its cause.
 The named deadline-case body is the second explicit preservation exception to
 the physical extraction inventory. No acceptance or result is fabricated.
 
+A December 6 full-run retention case again failed before any worker or Review
+event; its unchanged focused replay passed. The original cause remains
+unproven. Source tracing found two separate pre-Work large-stdin object writes.
+A controlled stdin refusal reproduced that admission failure. Projected source
+and the complete packet now use exact file inputs, with the existing 30-second
+Git bound; the packet remains private and temporary custody is cleaned on
+failure. Finite 40-second source and packet stalls independently falsify both
+deadlines before any provider call. These controls establish the repaired
+transport, not a retrospective cause or actual-provider semantic success.
+
 The review admission predicate also runs after the canonical Ledger replay and immediately before each review lifecycle append. A deadline expiring while replay or an earlier append waits cannot admit a later passing result. An interrupted lifecycle remains evidence and is closed as failed by the existing fresh-review recovery path.
 
 ## Founder-approved review-context anchor for integration effects (2026-10-14 and 2026-10-15)

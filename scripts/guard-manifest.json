@@ -840,7 +840,6 @@
       "file": "scripts/horizon.mjs",
       "remove": "timeout: CONVERGENCE_RETENTION_GIT_TIMEOUT_MS, ",
       "testFile": "dist/test/horizon-retained-observation.test.js"
-
     },
     {
       "id": "crew/empty-ship-attempt-is-not-finished",
@@ -869,6 +868,27 @@
       "file": "src/follow-through.ts",
       "remove": "        if (assignment.mission.work.type === \"SHIP\" && Object.keys(board.attempts).length === 0 && this.options.observeDelivery) {\n          const observation = await Promise.resolve().then(() => this.options.observeDelivery!()).catch(() => null);\n          const delivery = decideDeliveryHorizon(observation, Date.parse(TimestampSchema.parse(now())));\n          if (delivery.action !== \"build\") {\n            held.set(item.workId, `Delivery: ${delivery.action}. ${delivery.reason}`);\n            continue;\n          }\n        }\n",
       "testFile": "dist/test/follow-through.test.js"
+    },
+    {
+      "id": "integration/convergence-source-input-bounded-git",
+      "why": "Projected source hashing must refuse before any provider or source effect when Git cannot finish; a finite stalled shim is not the production deadline.",
+      "file": "scripts/horizon.mjs",
+      "remove": ", { timeout: CONVERGENCE_RETENTION_GIT_TIMEOUT_MS }",
+      "testFile": "dist/test/horizon-input-retention.test.js"
+    },
+    {
+      "id": "integration/convergence-packet-input-bounded-git",
+      "why": "The immutable packet is hashed within the pre-Work Git deadline, before execution or review authority exists.",
+      "file": "scripts/horizon.mjs",
+      "remove": "timeout: CONVERGENCE_RETENTION_GIT_TIMEOUT_MS /* packet input deadline */, ",
+      "testFile": "dist/test/horizon-input-retention.test.js"
+    },
+    {
+      "id": "integration/convergence-packet-input-private-bytes",
+      "why": "The complete packet must exist as private exact file bytes; no large unbounded stdin producer can precede the governed Work.",
+      "file": "scripts/horizon.mjs",
+      "remove": "  writeFileSync(packetPath, stable(packet), { mode: 0o600, flag: \"wx\" });\n",
+      "testFile": "dist/test/horizon-input-retention.test.js"
     }
   ]
 }

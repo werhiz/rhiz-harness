@@ -606,7 +606,7 @@ async function projectConvergenceTree(repo, privateRoot, input, originals, integ
     for (const [name, original] of originals) {
       const bytes = readFileSync(join(derivative.root, name));
       if (/^(<<<<<<< |>>>>>>> )/m.test(bytes.toString("utf8"))) throw new Error("projected source retains unresolved conflict markers");
-      const blob = run(["hash-object", "-w", "--stdin"], { input: bytes });
+      const blob = run(["hash-object", "-w", "--no-filters", join(derivative.root, name)], { timeout: CONVERGENCE_RETENTION_GIT_TIMEOUT_MS });
       const mode = original.mode & 0o111 ? "100755" : "100644";
       records += `0 ${"0".repeat(40)}\t${name}\0${mode} ${blob}\t${name}\0`;
       afterFiles.push([name, { digest: sha(bytes), mode: original.mode }]);
@@ -826,7 +826,9 @@ async function commandConvergenceArtifact(repo, integrationRef, filename) {
   const executionPolicy = convergenceExecutionPolicy(repo, before.head, forge.integration, workId);
   const packet = { schema: ARTIFACT_SCHEMA, request: input, source: before, forge, originals, projected, mergeStages, executionPolicy };
   const packetDigest = sha(stable(packet));
-  const packetBlob = execFileSync("git", [...HARDENED_GIT_FLAGS, "hash-object", "-w", "--stdin"], { cwd: repo, env: hardenedGitEnv(), encoding: "utf8", input: stable(packet) }).trim();
+  const packetPath = join(privateRoot, "packet.json");
+  writeFileSync(packetPath, stable(packet), { mode: 0o600, flag: "wx" });
+  const packetBlob = execFileSync("git", [...HARDENED_GIT_FLAGS, "hash-object", "-w", "--no-filters", packetPath], { cwd: repo, env: hardenedGitEnv(), timeout: CONVERGENCE_RETENTION_GIT_TIMEOUT_MS /* packet input deadline */, encoding: "utf8" }).trim();
   const manifest = { schema: ARTIFACT_SCHEMA, workId, sourceHead: before.head, integrationHead: forge.integration, sourceDigest: before.digest, packetBlob, packetDigest, scope: input.paths, projectedTree: projected.tree, executionPolicy };
   if (await canonicalConvergenceWork(repo, workId)) throw new Error("this correction window already owns a Work; cached results cannot skip fresh execution");
   const artifactDate = git(repo, ["show", "-s", "--format=%cI", before.head]);
