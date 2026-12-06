@@ -491,9 +491,10 @@ async function acquireLock(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const handle = await open(lockPath, "wx", 0o600);
-      const identity = await handle.stat();
+      let identity: Awaited<ReturnType<FileHandle["stat"]>> | undefined;
       const failures: unknown[] = [];
       try {
+        identity = await handle.stat();
         const owner: LockOwner = {
           schema: "rhiz/ledger-lock/v1",
           token,
@@ -504,6 +505,10 @@ async function acquireLock(
         await handle.writeFile(`${stableJson(owner)}\n`, "utf8");
         await handle.sync();
       } catch (error) { failures.push(error); }
+      // A transient identity-read failure must still close the descriptor.
+      // Retry only to establish ownership for cleanup; never hide the failure.
+      if (!identity) try { identity = await handle.stat(); }
+      catch (error) { failures.push(error); }
       try { await handle.close(); } catch (error) { failures.push(error); }
       if (failures.length === 0) try {
         await syncDirectory(dirname(lockPath));
@@ -513,7 +518,7 @@ async function acquireLock(
         // the exclusively created file, and preserve a replacement lock.
         try {
           const current = await lstat(lockPath);
-          if (current.dev === identity.dev && current.ino === identity.ino) {
+          if (identity && current.dev === identity.dev && current.ino === identity.ino) {
             await rm(lockPath);
             await syncDirectory(dirname(lockPath));
           }

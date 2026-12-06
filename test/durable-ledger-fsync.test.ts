@@ -282,3 +282,38 @@ test("a poisoned append cannot publish an archive receipt", async () => {
     } finally { fs.open = original; syncBuiltinESMExports(); await ledger?.close(); }
   });
 });
+
+
+test("a failed lock identity read closes its descriptor and cleans only a proven owned lock", async () => {
+  await disposable(async (root) => {
+    for (const persistent of [false, true]) {
+      const directory = join(root, persistent ? "persistent-stat" : "transient-stat");
+      const lock = join(directory, "events.jsonl.lock");
+      const original = fs.open;
+      let closed = false, stats = 0;
+      fs.open = (async (...args: Parameters<typeof fs.open>) => {
+        const handle = await original(...args);
+        if (args[0] === lock && args[1] === "wx") {
+          const stat = handle.stat.bind(handle), close = handle.close.bind(handle);
+          handle.stat = (async () => {
+            stats++;
+            if (persistent || stats === 1) throw Object.assign(new Error("injected lock identity read"), { code: "EIO" });
+            return stat();
+          }) as typeof handle.stat;
+          handle.close = async () => { await close(); closed = true; };
+        }
+        return handle;
+      }) as typeof fs.open;
+      syncBuiltinESMExports();
+      try { await assert.rejects(DurableEventLedger.open({ directory }), (error: unknown) => hasCode(error, "EIO")); }
+      finally { fs.open = original; syncBuiltinESMExports(); }
+      assert(closed, "an identity failure must not leak the opened descriptor");
+      if (persistent) {
+        assert.equal(await readFile(lock, "utf8"), "", "unproven ownership must never authorize unlink");
+        await rm(lock); // disposable fixture owns this path
+      } else await assert.rejects(readFile(lock), { code: "ENOENT" });
+      const reopened = await DurableEventLedger.open({ directory });
+      await reopened.close();
+    }
+  });
+});
