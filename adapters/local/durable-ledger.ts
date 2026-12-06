@@ -1,3 +1,4 @@
+import { tryLock } from "fs-native-extensions";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -153,6 +154,7 @@ export class DurableEventLedger implements AuditableEventLedger {
   readonly #streamRecords = new Map<string, LedgerRecord[]>();
   readonly #eventIds = new Set<string>();
   readonly #lockToken: string;
+  readonly #writerLease: FileHandle;
   readonly #openReport: LedgerIntegrityReport;
   #handle: FileHandle;
   #accepting = true;
@@ -172,6 +174,7 @@ export class DurableEventLedger implements AuditableEventLedger {
     records: LedgerRecord[];
     handle: FileHandle;
     lockToken: string;
+    writerLease: FileHandle;
     openReport: LedgerIntegrityReport;
   }) {
     this.id = options.id;
@@ -184,6 +187,7 @@ export class DurableEventLedger implements AuditableEventLedger {
     this.#records = options.records;
     this.#handle = options.handle;
     this.#lockToken = options.lockToken;
+    this.#writerLease = options.writerLease;
     this.#openReport = options.openReport;
     for (const record of options.records) {
       const stream = this.#streamRecords.get(record.event.streamId) ?? [];
@@ -206,9 +210,12 @@ export class DurableEventLedger implements AuditableEventLedger {
     const lockToken = randomUUID();
     await publishDirectory(snapshotsDirectory);
 
-    const lockResult = await acquireLock(lockPath, filePath, lockToken, now);
+    const writerLease = await acquireWriterLease(`${lockPath}.lease`);
+    let ownsLock = false;
     let handle: FileHandle | undefined;
     try {
+      const lockResult = await acquireLock(lockPath, filePath, lockToken, now);
+      ownsLock = true;
       const loaded = await loadRecords(filePath, rawOptions.repairTornTail ?? true);
       handle = await open(filePath, "a", 0o600);
       const report = LedgerIntegrityReportSchema.parse({
@@ -231,12 +238,14 @@ export class DurableEventLedger implements AuditableEventLedger {
         records: loaded.records,
         handle,
         lockToken,
+        writerLease,
         openReport: report,
       });
     } catch (error) {
       const failures: unknown[] = [error];
       try { await handle?.close(); } catch (cleanupError) { failures.push(cleanupError); }
-      try { await releaseLock(lockPath, lockToken); } catch (cleanupError) { failures.push(cleanupError); }
+      if (ownsLock) try { await releaseLock(lockPath, lockToken); } catch (cleanupError) { failures.push(cleanupError); }
+      try { await writerLease.close(); } catch (cleanupError) { failures.push(cleanupError); }
       if (failures.length > 1) throw new AggregateError(failures, "Ledger open and cleanup failed");
       throw error;
     }
@@ -343,7 +352,13 @@ export class DurableEventLedger implements AuditableEventLedger {
   async saveSnapshot(streamId: string, state: unknown): Promise<LedgerSnapshot> {
     this.assertAccepting();
     if (state === undefined) throw new TypeError("snapshot state cannot be undefined");
-    await this.#appendQueue;
+    const operation = this.#appendQueue.then(() => this.saveSnapshotNow(streamId, state));
+    // Snapshot publication participates in the same append/close custody queue.
+    this.#appendQueue = operation.then(() => undefined, () => undefined);
+    return operation;
+  }
+
+  private async saveSnapshotNow(streamId: string, state: unknown): Promise<LedgerSnapshot> {
     this.assertWritable();
     const record = this.#streamRecords.get(streamId)?.at(-1);
     if (!record) throw new Error(`cannot snapshot empty stream ${streamId}`);
@@ -461,6 +476,7 @@ export class DurableEventLedger implements AuditableEventLedger {
       }
       try { await this.#handle.close(); } catch (error) { failures.push(error); }
       try { await releaseLock(this.lockPath, this.#lockToken); } catch (error) { failures.push(error); }
+      try { await this.#writerLease.close(); } catch (error) { failures.push(error); }
       this.#closed = true;
       if (failures.length > 0) throw new AggregateError(failures, "durable Ledger close failed");
     })();
@@ -478,6 +494,26 @@ export class DurableEventLedger implements AuditableEventLedger {
   assertWritable(): void {
     this.assertOpen();
     if (this.#poisoned) throw new LedgerIntegrityError("ledger is poisoned after a failed append and must be reopened");
+  }
+}
+
+// Keep this inode permanently: unlinking an advisory-lock file can split
+// ownership across two inodes. The kernel releases the descriptor's lock on
+// close or process death, so metadata reclamation never races another opener.
+async function acquireWriterLease(path: string): Promise<FileHandle> {
+  const handle = await open(path, fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600);
+  try {
+    if (!tryLock(handle.fd)) throw new LedgerLockedError("ledger is already open: writer lease held");
+    const identity = await handle.stat();
+    const current = await lstat(path);
+    if (!identity.isFile() || identity.nlink !== 1 || identity.dev !== current.dev || identity.ino !== current.ino) {
+      throw new LedgerLockedError("ledger writer lease has foreign filesystem identity");
+    }
+    return handle;
+  } catch (error) {
+    try { await handle.close(); }
+    catch (closeError) { throw new AggregateError([error, closeError], "Ledger writer lease acquisition failed"); }
+    throw error;
   }
 }
 

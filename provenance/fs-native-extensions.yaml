@@ -1,0 +1,15 @@
+source_repository: holepunchto/fs-native-extensions
+upstream_commit: 552a157f67a6d2d1e8ef8bf0a3bcc33ec22027c1
+version: 1.6.0
+license: Apache-2.0
+strategy: dependency
+upstream_paths:
+  - index.js
+  - src/apple.c
+  - src/linux.c
+rhiz_paths:
+  - adapters/local/durable-ledger.ts
+purpose: Kernel-backed exclusive writer custody prevents competing stale metadata reclamation from admitting two Ledger writers. The permanent lease inode is never unlinked; closing its descriptor or actual process death releases the lock.
+material_changes: []
+reviewed_at: 2026-12-06
+reviewed_by: openai:codex

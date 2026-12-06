@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { constants } from "node:fs";
 import fs, { appendFile, readFile, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import test from "node:test";
 import { DurableEventLedger, readDurableLedgerEvents } from "../adapters/local/durable-ledger.js";
@@ -315,5 +316,147 @@ test("a failed lock identity read closes its descriptor and cleans only a proven
       const reopened = await DurableEventLedger.open({ directory });
       await reopened.close();
     }
+  });
+});
+
+test("competing stale-owner recovery never admits two live Ledger writers", async () => {
+  await disposable(async (root) => {
+    const directory = join(root, "recovery-race"), lock = join(directory, "events.jsonl.lock");
+    await fs.mkdir(directory);
+    await fs.writeFile(lock, JSON.stringify({ schema: "rhiz/ledger-lock/v1", token: "dead-owner", pid: 2147483647, createdAt: new Date().toISOString(), ledgerPath: join(directory, "events.jsonl") }));
+    const originalRead = fs.readFile, originalRemove = fs.rm, originalOpen = fs.open;
+    let reads = 0, removes = 0, releaseReaders!: () => void, newOwner!: () => void;
+    const readers = new Promise<void>((resolve) => { releaseReaders = resolve; });
+    const acquired = new Promise<void>((resolve) => { newOwner = resolve; });
+    fs.readFile = (async (...args: Parameters<typeof fs.readFile>) => {
+      const content = await originalRead(...args);
+      if (args[0] === lock && String(content).includes("dead-owner")) {
+        if (++reads === 2) releaseReaders();
+        await readers;
+      }
+      return content;
+    }) as typeof fs.readFile;
+    fs.rm = (async (...args: Parameters<typeof fs.rm>) => {
+      if (args[0] === lock && ++removes === 2) await acquired;
+      return originalRemove(...args);
+    }) as typeof fs.rm;
+    fs.open = (async (...args: Parameters<typeof fs.open>) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === lock && args[1] === "wx") newOwner();
+      return handle;
+    }) as typeof fs.open;
+    syncBuiltinESMExports();
+    const open = () => DurableEventLedger.open({ directory }).catch((error: unknown) => { releaseReaders(); throw error; });
+    let results: PromiseSettledResult<DurableEventLedger>[] = [];
+    try {
+      results = await Promise.allSettled([open(), open()]);
+      assert.equal(results.filter((result) => result.status === "fulfilled").length, 1, "only one opener can own stale recovery and remain the writer");
+    } finally {
+      fs.readFile = originalRead; fs.rm = originalRemove; fs.open = originalOpen;
+      syncBuiltinESMExports();
+      for (const result of results) if (result.status === "fulfilled") await result.value.close().catch(() => undefined);
+    }
+    const reopened = await DurableEventLedger.open({ directory });
+    await reopened.close();
+  });
+});
+
+test("snapshot publication retains Ledger ownership until its IO settles", async () => {
+  await disposable(async (root) => {
+    const directory = join(root, "snapshot-close");
+    const ledger = await DurableEventLedger.open({ directory });
+    const created = event("work.created", { contract: work(), revision: 1 });
+    await ledger.append(created);
+    const original = fs.writeFile;
+    let entered!: () => void, resume!: () => void;
+    const writing = new Promise<void>((resolve) => { entered = resolve; });
+    const released = new Promise<void>((resolve) => { resume = resolve; });
+    fs.writeFile = (async (...args: Parameters<typeof fs.writeFile>) => {
+      if (String(args[0]).endsWith(".tmp")) { entered(); await released; }
+      return original(...args);
+    }) as typeof fs.writeFile;
+    syncBuiltinESMExports();
+    let snapshot: Promise<unknown> | undefined, closing: Promise<void> | undefined;
+    try {
+      snapshot = ledger.saveSnapshot(created.streamId, { safe: true });
+      await writing;
+      closing = ledger.close();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await assert.rejects(DurableEventLedger.open({ directory }), /already open/);
+      resume(); await snapshot; await closing;
+    } finally {
+      resume(); fs.writeFile = original; syncBuiltinESMExports();
+      await Promise.allSettled([snapshot, closing]); await ledger.close();
+    }
+    const reopened = await DurableEventLedger.open({ directory });
+    await reopened.close();
+  });
+});
+
+test("a later failed append cannot poison a snapshot while it is publishing", async () => {
+  await disposable(async (root) => {
+    const directory = join(root, "snapshot-append"), originalOpen = fs.open, originalWrite = fs.writeFile;
+    let failAppend = false, appendSyncCalled = false, entered!: () => void, resume!: () => void;
+    const writing = new Promise<void>((resolve) => { entered = resolve; });
+    const released = new Promise<void>((resolve) => { resume = resolve; });
+    fs.open = (async (...args: Parameters<typeof fs.open>) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === join(directory, "events.jsonl") && args[1] === "a") {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => {
+          if (failAppend) { appendSyncCalled = true; throw new Error("injected queued append sync"); }
+          return sync();
+        };
+      }
+      return handle;
+    }) as typeof fs.open;
+    fs.writeFile = (async (...args: Parameters<typeof fs.writeFile>) => {
+      if (String(args[0]).endsWith(".tmp")) { entered(); await released; }
+      return originalWrite(...args);
+    }) as typeof fs.writeFile;
+    syncBuiltinESMExports();
+    let ledger: DurableEventLedger | undefined;
+    let snapshot: Promise<unknown> | undefined, appended: Promise<void> | undefined;
+    try {
+      ledger = await DurableEventLedger.open({ directory });
+      const created = event("work.created", { contract: work(), revision: 1 });
+      await ledger.append(created);
+      snapshot = ledger.saveSnapshot(created.streamId, { safe: true });
+      await writing; failAppend = true;
+      appended = ledger.append(event("task.created", { objective: "queued append" }, { taskId: "task:queued" }));
+      void appended.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(appendSyncCalled, false, "append IO cannot overtake snapshot publication");
+      resume(); await snapshot;
+      await assert.rejects(appended, /injected queued append sync/);
+      await assert.rejects(ledger.saveSnapshot(created.streamId, {}), /poisoned/);
+    } finally {
+      resume(); fs.open = originalOpen; fs.writeFile = originalWrite; syncBuiltinESMExports();
+      await Promise.allSettled([snapshot, appended]); await ledger?.close();
+    }
+  });
+});
+
+test("kernel writer custody survives contenders and releases after actual owner process death", { timeout: 15000 }, async () => {
+  await disposable(async (root) => {
+    const directory = join(root, "process-owner");
+    const module = new URL("../adapters/local/durable-ledger.js", import.meta.url).href;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `import { DurableEventLedger } from ${JSON.stringify(module)}; await DurableEventLedger.open({directory:process.argv[1]}); process.stdout.write('READY\\n'); process.stdin.resume();`, directory], { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
+    let errors = "";
+    child.stderr.on("data", (chunk: Buffer) => { errors += chunk.toString(); });
+    const exited = new Promise<void>((resolve) => { child.once("exit", () => resolve()); });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let output = "";
+        child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); if (output.includes("READY\n")) resolve(); });
+        child.once("error", reject);
+        child.once("exit", () => reject(new Error(`owner exited before readiness: ${errors}`)));
+      });
+      await assert.rejects(DurableEventLedger.open({ directory }), /already open/);
+      child.kill("SIGKILL"); await exited;
+      const recovered = await DurableEventLedger.open({ directory });
+      try { assert.equal((await recovered.integrity()).recoveredStaleLock, true); }
+      finally { await recovered.close(); }
+    } finally { child.kill("SIGKILL"); await exited; }
   });
 });

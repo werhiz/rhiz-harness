@@ -782,7 +782,7 @@
       "id": "ledger/failed-lock-publication-cleanup",
       "why": "A failed lock write, file sync, close or directory publication must clean only the exclusively created inode, preserving replacement locks and committed Ledger data.",
       "file": "adapters/local/durable-ledger.ts",
-      "remove": "          const current = await lstat(lockPath);\n          if (current.dev === identity.dev && current.ino === identity.ino) {\n            await rm(lockPath);\n            await syncDirectory(dirname(lockPath));\n          }\n",
+      "remove": "          const current = await lstat(lockPath);\n          if (identity && current.dev === identity.dev && current.ino === identity.ino) {\n            await rm(lockPath);\n            await syncDirectory(dirname(lockPath));\n          }\n",
       "testFile": "dist/test/durable-ledger-fsync.test.js"
     },
     {
@@ -790,6 +790,20 @@
       "why": "Fresh creation and retries must refuse an unsynced ancestor entry before exposing a writer or archive receipt.",
       "file": "adapters/local/durable-ledger.ts",
       "remove": "    await syncDirectory(current);\n",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
+    },
+    {
+      "id": "ledger/kernel-writer-custody",
+      "why": "Only one opener may reclaim stale metadata or own a writer; process death releases the kernel lease without unlinking its inode.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "    if (!tryLock(handle.fd)) throw new LedgerLockedError(\"ledger is already open: writer lease held\");\n",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
+    },
+    {
+      "id": "ledger/snapshot-lifecycle-serialization",
+      "why": "Snapshot publication must retain writer ownership and serialize with close and any append that poisons the writer.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "    // Snapshot publication participates in the same append/close custody queue.\n    this.#appendQueue = operation.then(() => undefined, () => undefined);\n",
       "testFile": "dist/test/durable-ledger-fsync.test.js"
     }
   ]

@@ -19,7 +19,7 @@ Durability must preserve the portable `EventLedger` contract while keeping local
    - previous-record digest;
    - validated `HarnessEvent`;
    - SHA-256 digest over a canonical key-sorted representation.
-4. The Ledger has exactly one live writer. A lock file records token, PID, timestamp, and target path.
+4. The Ledger has exactly one live writer. The local adapter holds a kernel-backed exclusive descriptor lock on a permanent lease inode for the entire writer lifetime, including metadata recovery, snapshot publication and close. The lease inode is never unlinked. The existing metadata lock records token, PID, timestamp, and target path; it remains compatible with live older writers, which still refuse by PID.
 5. A dead process leaves a recoverable stale lock. A live process or malformed lock fails closed.
 6. Each append is serialized, written as one complete line, and synced before becoming visible in memory.
 7. An append error poisons the open instance. The caller must reopen and revalidate from disk.
@@ -36,6 +36,8 @@ Durability must preserve the portable `EventLedger` contract while keeping local
 - Crash-tail repair is narrow, observable, and included in integrity reports.
 - Snapshots improve future projection startup while preserving complete history.
 - The local adapter is replaceable by database, remote, or distributed Ledger providers without changing Work, Crew, Verify, or Board contracts.
+- The local adapter consumes pinned Apache-2.0 `fs-native-extensions` through its public API for descriptor-scoped advisory locks (Darwin BSD locks, Linux OFD locks). Unsupported native platforms or filesystems refuse opening rather than falling back to pathname-only ownership. Existing older executables must not compete with one another during an upgrade; the new lease cannot repair races inside unupgraded processes.
+- Snapshot publication joins the same queue as appends and archives; close waits for that queue before releasing either ownership lock.
 - The local adapter requires filesystem support for file and directory `fsync`.
   Creation and retry sync the directory and every ancestor before exposing a
   writer or archive; unsupported barriers refuse the operation. This establishes
