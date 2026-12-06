@@ -36,6 +36,12 @@ Durability must preserve the portable `EventLedger` contract while keeping local
 - Crash-tail repair is narrow, observable, and included in integrity reports.
 - Snapshots improve future projection startup while preserving complete history.
 - The local adapter is replaceable by database, remote, or distributed Ledger providers without changing Work, Crew, Verify, or Board contracts.
+- The local adapter requires filesystem support for file and directory `fsync`.
+  Creation and retry sync the directory and every ancestor before exposing a
+  writer or archive; unsupported barriers refuse the operation. This establishes
+  the operating system's filesystem barrier, not a hardware power-loss guarantee
+  beyond the platform's `fsync` contract (including Darwin's distinction from
+  `F_FULLFSYNC`). A poisoned writer cannot publish a snapshot or archive receipt.
 
 ## Deferred
 

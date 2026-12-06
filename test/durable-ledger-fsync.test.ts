@@ -72,7 +72,7 @@ test("directory publication rejects open, sync, close and unsupported barriers a
           }
           return true;
         });
-      }, code);
+      }, code, 2);
       const reopened = await DurableEventLedger.open({ directory });
       await reopened.close();
     }
@@ -84,7 +84,7 @@ test("new Ledger file creation refuses an unsynced directory entry before return
     const directory = join(root, "live");
     await withDirectoryFault(directory, "sync", async () => {
       await assert.rejects(DurableEventLedger.open({ directory }), (error: unknown) => hasCode(error, "EIO"));
-    }, "EIO", 2);
+    }, "EIO", 3);
     assert.equal(await readFile(join(directory, "events.jsonl"), "utf8"), "");
     const ledger = await DurableEventLedger.open({ directory });
     try {
@@ -133,7 +133,7 @@ test("failed snapshot and archive directory barriers publish no success and pres
         "an uncertain durability barrier must not roll back a completed rename");
       await withDirectoryFault(archive, "sync", async () => {
         await assert.rejects(ledger.exportArchive(archive), (error: unknown) => hasCode(error, "EIO"));
-      });
+      }, "EIO", 2);
       assert.equal(await readFile(ledger.filePath, "utf8"), committed);
       assert.deepEqual(await readDurableLedgerEvents(archive), [created]);
       assert.equal(JSON.parse(await readFile(join(archive, "audit-receipt.json"), "utf8")).headDigest, receipt.digest);
@@ -168,12 +168,117 @@ test("torn-tail repair refuses a failed directory barrier and retains the entire
     await ledger.close();
     const file = join(directory, "events.jsonl"), committed = await readFile(file, "utf8");
     await appendFile(file, "{partial");
-    // Acquisition is the first directory barrier; the repair is the second.
+    // Ancestor publication, lock acquisition, then the repaired file entry.
     await withDirectoryFault(directory, "sync", async () => {
       await assert.rejects(DurableEventLedger.open({ directory }), (error: unknown) => hasCode(error, "EIO"));
-    }, "EIO", 2);
+    }, "EIO", 3);
     assert.equal(await readFile(file, "utf8"), committed);
     const reopened = await DurableEventLedger.open({ directory });
     try { assert.deepEqual(await reopened.replay(created.streamId), [created]); } finally { await reopened.close(); }
+  });
+});
+
+test("fresh Ledger and archive refuse failed ancestor publication, including retry after mkdir", async () => {
+  await disposable(async (root) => {
+    const directory = join(root, "new-parent", "live");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await withDirectoryFault(root, "sync", async () => {
+        await assert.rejects(DurableEventLedger.open({ directory }), (error: unknown) => hasCode(error, "EIO"));
+      });
+    }
+    const ledger = await DurableEventLedger.open({ directory });
+    try {
+      await ledger.append(event("work.created", { contract: work(), revision: 1 }));
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await withDirectoryFault(root, "sync", async () => {
+          await assert.rejects(ledger.exportArchive(join(root, "archive-parent", "archive")), (error: unknown) => hasCode(error, "EIO"));
+        });
+      }
+    } finally { await ledger.close(); }
+  });
+});
+
+test("failed lock write or file fsync releases only the inode this attempt created", async () => {
+  await disposable(async (root) => {
+    for (const fault of ["writeFile", "sync"] as const) {
+      for (const replace of [false, true]) {
+        const directory = join(root, `${fault}-${replace}`), lock = join(directory, "events.jsonl.lock");
+        const original = fs.open;
+        let injected = false;
+        fs.open = (async (...args: Parameters<typeof fs.open>) => {
+          const handle = await original(...args);
+          if (args[0] === lock && args[1] === "wx" && !injected) {
+            handle[fault] = async () => {
+              injected = true;
+              if (replace) {
+                await rm(lock);
+                await fs.writeFile(lock, "foreign lock", { flag: "wx" });
+              }
+              throw Object.assign(new Error(`injected lock ${fault}`), { code: "EIO" });
+            };
+          }
+          return handle;
+        }) as typeof fs.open;
+        syncBuiltinESMExports();
+        try { await assert.rejects(DurableEventLedger.open({ directory }), (error: unknown) => hasCode(error, "EIO")); }
+        finally { fs.open = original; syncBuiltinESMExports(); }
+        assert(injected);
+        if (replace) {
+          assert.equal(await readFile(lock, "utf8"), "foreign lock");
+          await rm(lock);
+        } else {
+          await assert.rejects(readFile(lock), { code: "ENOENT" });
+        }
+        const reopened = await DurableEventLedger.open({ directory });
+        await reopened.close();
+      }
+    }
+  });
+});
+
+test("failed snapshot and archive file barriers remove owned temporary artifacts", async () => {
+  await disposable(async (root) => {
+    const directory = join(root, "live"), archive = join(root, "archive");
+    const ledger = await DurableEventLedger.open({ directory });
+    const created = event("work.created", { contract: work(), revision: 1 });
+    await ledger.append(created);
+    const original = fs.open;
+    fs.open = (async (...args: Parameters<typeof fs.open>) => {
+      const handle = await original(...args);
+      if (String(args[0]).endsWith(".tmp")) {
+        handle.sync = async () => { throw Object.assign(new Error("injected temporary file sync"), { code: "EIO" }); };
+      }
+      return handle;
+    }) as typeof fs.open;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(ledger.saveSnapshot(created.streamId, { safe: true }), (error: unknown) => hasCode(error, "EIO"));
+      await assert.rejects(ledger.exportArchive(archive), (error: unknown) => hasCode(error, "EIO"));
+      assert.deepEqual((await fs.readdir(ledger.snapshotsDirectory)).filter((name) => name.endsWith(".tmp")), []);
+      assert.deepEqual((await fs.readdir(archive)).filter((name) => name.endsWith(".tmp")), []);
+      assert.deepEqual(await ledger.replay(created.streamId), [created]);
+    } finally { fs.open = original; syncBuiltinESMExports(); await ledger.close(); }
+  });
+});
+
+test("a poisoned append cannot publish an archive receipt", async () => {
+  await disposable(async (root) => {
+    const directory = join(root, "live"), archive = join(root, "archive");
+    const original = fs.open;
+    fs.open = (async (...args: Parameters<typeof fs.open>) => {
+      const handle = await original(...args);
+      if (args[0] === join(directory, "events.jsonl") && args[1] === "a") {
+        handle.sync = async () => { throw Object.assign(new Error("injected append sync"), { code: "EIO" }); };
+      }
+      return handle;
+    }) as typeof fs.open;
+    syncBuiltinESMExports();
+    let ledger: DurableEventLedger | undefined;
+    try {
+      ledger = await DurableEventLedger.open({ directory });
+      await assert.rejects(ledger.append(event("work.created", { contract: work(), revision: 1 })), /ledger append failed.*injected append sync/);
+      await assert.rejects(ledger.exportArchive(archive), /poisoned/);
+      await assert.rejects(readFile(join(archive, "audit-receipt.json")), { code: "ENOENT" });
+    } finally { fs.open = original; syncBuiltinESMExports(); await ledger?.close(); }
   });
 });
