@@ -740,7 +740,7 @@
       "id": "runner/failed-attempt-ends-on-receipt",
       "why": "Crew durably records a failed attempt, including a worker that changed nothing. Without this stop the runner asserted on it and died with an uncaught exception and no receipt, so the operator saw only a crash (issue #12).",
       "file": "scripts/run-repository-work.mjs",
-      "remove": "        process.exitCode = 1;\n        break repositoryRun;\n",
+      "remove": "          process.exitCode = 1;\n          break repositoryRun;\n",
       "testFile": "dist/test/repository-runner-no-candidate.test.js"
     },
     {
