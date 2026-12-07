@@ -292,7 +292,21 @@ export function emptyBoard(): BoardProjection {
   };
 }
 
-const terminalStates = new Set<WorkState>(["accepted", "rejected", "cancelled"]);
+/** Work states no event can leave. The Board owns this set; readers import it. */
+export const TERMINAL_WORK_STATES = ["accepted", "rejected", "cancelled"] as const satisfies readonly WorkState[];
+export type TerminalWorkState = (typeof TERMINAL_WORK_STATES)[number];
+const terminalStates: ReadonlySet<WorkState> = new Set<WorkState>(TERMINAL_WORK_STATES);
+export function isTerminalWorkState(state: WorkState): state is TerminalWorkState {
+  return terminalStates.has(state);
+}
+
+/** Work states that may take another execution attempt on the same stream. */
+export const CONTINUABLE_WORK_STATES = ["proposed", "verifying", "unverifiable", "failed"] as const satisfies readonly WorkState[];
+export type ContinuableWorkState = (typeof CONTINUABLE_WORK_STATES)[number];
+const continuableStates: ReadonlySet<WorkState> = new Set<WorkState>(CONTINUABLE_WORK_STATES);
+export function isContinuableWorkState(state: WorkState): state is ContinuableWorkState {
+  return continuableStates.has(state);
+}
 const postTerminalRecordOnlyTypes = new Set<HarnessEvent["type"]>([
   "attempt.activity-observed",
   "artifact.observed",
@@ -487,18 +501,56 @@ function validateAttemptReference(
   return attempt;
 }
 
+/**
+ * Why a Work is not ready for acceptance, as a closed set. Each code names one
+ * place the Board decides that; readers decide from the code, never from the
+ * sentence that accompanies it.
+ */
+export const READINESS_BLOCKER_CODES = [
+  "contract-unavailable",
+  "candidate-unproduced",
+  "authorship-unproven",
+  "verification-missing",
+  "integration-head-verification-missing",
+  "criterion-unproven",
+  "evidence-unsatisfied",
+  "attestation-needs-review",
+  "review-failed",
+  "review-missing",
+  "decisions-open",
+  "parked",
+  "attempt-active",
+  "verification-active",
+  "review-active",
+  "self-acceptance",
+] as const;
+export type ReadinessBlockerCode = (typeof READINESS_BLOCKER_CODES)[number];
+export interface ReadinessBlocker {
+  code: ReadinessBlockerCode;
+  /** Identical to the matching entry in AcceptanceReadiness.reasons. */
+  reason: string;
+}
+
 export interface AcceptanceReadiness {
   ready: boolean;
   reasons: string[];
+  /** One per reason, in the same order, carrying the same text. */
+  blockers: ReadinessBlocker[];
   verificationEventId?: string;
   reviewEventId?: string;
 }
 
 export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness {
   const contract = board.contract;
-  if (!contract) return { ready: false, reasons: ["work contract is unavailable"] };
+  if (!contract) {
+    const reason = "work contract is unavailable";
+    return { ready: false, reasons: [reason], blockers: [{ code: "contract-unavailable", reason }] };
+  }
 
-  const reasons: string[] = [];
+  const blockers: ReadinessBlocker[] = [];
+  const block = (code: ReadinessBlockerCode, reason: string): void => {
+    blockers.push({ code, reason });
+  };
   // Acceptance is the other reader that decides a Work is done, so it asks
   // the same question deriveState does. A Work nobody can be shown to have
   // authored is not acceptable, however good its verification.
@@ -506,8 +558,8 @@ export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness
   // authorship is the question only once a candidate is claimed.
   const unproduced = candidateUnproduced(board);
   const unproven = authorshipUnproven(board);
-  if (unproduced !== null) reasons.push(unproduced);
-  else if (unproven !== null) reasons.push(`authorship is unproven: ${unproven}`);
+  if (unproduced !== null) block("candidate-unproduced", unproduced);
+  else if (unproven !== null) block("authorship-unproven", `authorship is unproven: ${unproven}`);
   const currentVerifications = board.verifications.filter(
     (verification) => verification.contractRevision === board.contractRevision && verification.status === "pass",
   );
@@ -525,9 +577,8 @@ export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness
     || contract.acceptanceCriteria.some((criterion) => criterion.required)
     || contract.requiredEvidence.some((requirement) => requirement.required);
   if (contractNeedsVerification && !qualifyingVerification) {
-    reasons.push(board.integration === null
-      ? "required passing verification for the current contract revision is missing"
-      : "required passing verification bound to the exact Work integration head is missing");
+    if (board.integration === null) block("verification-missing", "required passing verification for the current contract revision is missing");
+    else block("integration-head-verification-missing", "required passing verification bound to the exact Work integration head is missing");
   }
 
   if (qualifyingVerification) {
@@ -536,7 +587,7 @@ export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness
     );
     for (const criterion of contract.acceptanceCriteria) {
       if (criterion.required && criterionStatus.get(criterion.id) !== "pass") {
-        reasons.push(`required acceptance criterion ${criterion.id} is not proven passing`);
+        block("criterion-unproven", `required acceptance criterion ${criterion.id} is not proven passing`);
       }
     }
 
@@ -548,7 +599,7 @@ export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness
       const evidence = evidenceByRequirement.get(requirement.id) ?? [];
       const acceptable = evidence.some((item) => evidenceSatisfiesRequirement(requirement, item));
       if (!acceptable) {
-        reasons.push(`required evidence ${requirement.id} is not satisfied by an accepted evidence kind`);
+        block("evidence-unsatisfied", `required evidence ${requirement.id} is not satisfied by an accepted evidence kind`);
       }
     }
   }
@@ -558,7 +609,8 @@ export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness
   // but it cannot carry Work to accepted on its own: a person has to sign.
   if (qualifyingVerification) {
     if (!attestationSatisfied(board, qualifyingVerification)) {
-      reasons.push(
+      block(
+        "attestation-needs-review",
         "every required criterion was exempted from falsifiable proof, so this verification attests rather than verifies and requires an independent passing review",
       );
     }
@@ -566,25 +618,42 @@ export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness
 
   const latestReview = latestIndependentReview(board);
   if (latestReview?.status === "fail") {
-    reasons.push("the latest independent review of the current contract revision failed");
+    block("review-failed", "the latest independent review of the current contract revision failed");
   }
   const qualifyingReview = latestReview?.status === "pass" ? latestReview : undefined;
   if (contract.verificationPolicy.reviewRequired && !qualifyingReview) {
-    reasons.push("required independent passing review for the current contract revision is missing");
+    block("review-missing", "required independent passing review for the current contract revision is missing");
   }
 
-  if (Object.keys(board.openDecisions).length > 0) reasons.push("open decisions remain unresolved");
-  if (board.parkedReason !== null) reasons.push("Work is parked and must be released before acceptance");
-  if (activeAttempts(board).length > 0) reasons.push("an execution attempt is still active");
-  if (board.activeVerification?.contractRevision === board.contractRevision) reasons.push("verification is still active");
-  if (board.activeReview?.contractRevision === board.contractRevision) reasons.push("review is still active");
+  if (Object.keys(board.openDecisions).length > 0) block("decisions-open", "open decisions remain unresolved");
+  if (board.parkedReason !== null) block("parked", "Work is parked and must be released before acceptance");
+  if (activeAttempts(board).length > 0) block("attempt-active", "an execution attempt is still active");
+  if (board.activeVerification?.contractRevision === board.contractRevision) block("verification-active", "verification is still active");
+  if (board.activeReview?.contractRevision === board.contractRevision) block("review-active", "review is still active");
 
   return {
-    ready: reasons.length === 0,
-    reasons,
+    ready: blockers.length === 0,
+    reasons: blockers.map((blocker) => blocker.reason),
+    blockers,
     ...(qualifyingVerification ? { verificationEventId: qualifyingVerification.eventId } : {}),
     ...(qualifyingReview ? { reviewEventId: qualifyingReview.eventId } : {}),
   };
+}
+
+/**
+ * Readiness for one accepting actor: the Board's readiness, plus the refusal
+ * of an execution actor accepting its own Work.
+ */
+export function acceptanceReadinessFor(board: BoardProjection, acceptor: ActorRef): AcceptanceReadiness {
+  const readiness = acceptanceReadiness(board);
+  const executionActors = executionActorIds(board);
+  if (executionActors.has(acceptor.id)) {
+    const reason = "an execution actor cannot accept its own work";
+    readiness.reasons.push(reason);
+    readiness.blockers.push({ code: "self-acceptance", reason });
+    readiness.ready = false;
+  }
+  return readiness;
 }
 
 /**
@@ -1183,12 +1252,7 @@ export function projectEvent(input: BoardProjection, event: HarnessEvent): Board
       if (event.payload.contractRevision !== board.contractRevision) {
         return violation(board, event, "revision-mismatch", "acceptance references a stale contract revision");
       }
-      const readiness = acceptanceReadiness(board);
-      const executionActors = executionActorIds(board);
-      if (executionActors.has(event.actor.id)) {
-        readiness.reasons.push("an execution actor cannot accept its own work");
-        readiness.ready = false;
-      }
+      const readiness = acceptanceReadinessFor(board, event.actor);
       if (!readiness.ready) {
         return violation(board, event, "acceptance-preconditions-not-met", readiness.reasons.join("; "));
       }
