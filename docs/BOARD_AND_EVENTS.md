@@ -252,7 +252,9 @@ A verification event does not automatically produce acceptance. Board evaluates 
 - Work is not parked;
 - no Attempt, verification, or review lifecycle remains active.
 
-The `work.accepted` event adds one more gate: the event actor may not be any actor that has ever executed the Work.
+The `work.accepted` event adds one more gate: the event actor may not be any actor that has ever executed the Work (`acceptanceReadinessFor(board, actor)`).
+
+Each unmet condition appears twice in the result: as a sentence in `reasons`, and as a typed `{ code, reason }` in `blockers`, in the same order with the same text. The codes are the closed list `READINESS_BLOCKER_CODES`. Readers such as the operator's next action decide from the code, never from the sentence. Board also owns the terminal states (`TERMINAL_WORK_STATES`, `isTerminalWorkState`) and the states that may take another attempt (`CONTINUABLE_WORK_STATES`, `isContinuableWorkState`).
 
 This is the current executable acceptance boundary. Board does not additionally authenticate the actor or consult an organization-level permission registry.
 
