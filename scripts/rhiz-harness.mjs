@@ -218,7 +218,19 @@ function runRunner(args, receiptPath, logPath) {
 async function runAndReport(repo, workId, runnerArgs, values) {
   const dir = operatorDir(repo, workId);
   const receiptPath = join(dir, "receipt.json");
-  const { code, signal } = await runRunner(runnerArgs, receiptPath, join(dir, "runner.log"));
+  const logPath = join(dir, "runner.log");
+  let result = await runRunner(runnerArgs, receiptPath, logPath);
+  // Only restart a crashed child while this operator still owns the request.
+  // Each retry replays the exact saved candidate. Explicit interrupts stop here.
+  for (let restart = 0; restart < 3 && result.signal; restart += 1) {
+    if (["SIGINT", "SIGHUP"].includes(result.signal)) break;
+    const { works } = await loadWorks(repo);
+    const current = works.find(item => item.status.workId === workId);
+    if (current?.status.nextAction !== "resume" || !current.status.verification.recoveryAvailable) break;
+    const args = runnerArgs.includes("--resume") ? runnerArgs : [...runnerArgs, "--resume", "true"];
+    result = await runRunner(args, receiptPath, logPath);
+  }
+  const { code, signal } = result;
   const receipt = await readJsonIfPresent(receiptPath);
   const { works } = await loadWorks(repo);
   const work = works.find((item) => item.status.workId === workId);

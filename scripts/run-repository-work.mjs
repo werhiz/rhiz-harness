@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -19,6 +19,7 @@ import {
   harnessGitRefSegment,
   initializeWorkIntegrationRef,
   preserveCandidateRemotely,
+  remoteRefHead,
   validateGovernedConvergencePolicy,
 } from "../dist/adapters/git/index.js";
 import { DurableEventLedger } from "../dist/adapters/local/durable-ledger.js";
@@ -528,6 +529,11 @@ const resuming = args.resume === "true";
 if (args.resume !== undefined && args.resume !== "true") throw new Error("--resume accepts only true");
 if (resuming && benchmarkCaseId !== null) throw new Error("--resume cannot be combined with a benchmark run");
 let firstAttemptNumber = 1;
+let recovery;
+const packetPath = join(ledgerRoot, "verification-recovery.json");
+const digestPacket = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+const executionIdentity = { workId: work.id, baseRevision, remoteName, task: resolvedTaskIdentity,
+  preparation: resolvedPreparationIdentity, policy: governedPolicy ? digestPacket(governedPolicy.envelopeBytes) : null };
 let closedOrphanedAttemptIds = [];
 // What a resumed run carried forward from earlier attempts, for the receipt.
 let carriedRefusals = null;
@@ -551,14 +557,28 @@ if (resuming) {
   if (existing.state === "ready" || existing.state === "reviewing") {
     throw new Error(`Work ${work.id} is verified and ${existing.state}; review or accept it rather than resuming`);
   }
-  closedOrphanedAttemptIds = await closeOrphanedAttempts({
-    ledger,
-    streamId,
-    actor: { id: "service:repository-runner-resume", kind: "service" },
-  });
-  const spent = Object.keys(projectBoard(await ledger.replay(streamId)).attempts).length;
-  if (spent >= attemptBudget) throw new Error(`Work ${work.id} has spent its attempt budget of ${attemptBudget}`);
-  firstAttemptNumber = spent + 1;
+  const spent = Object.keys(existing.attempts).length;
+  if (existing.activeVerification) {
+    const started = existingEvents.find(e => e.type === "verification.started" && e.payload.verificationId === existing.activeVerification.id);
+    const digest = started?.evidence.find(e => e.kind === "receipt" && e.id === "verification-recovery:v1")?.digest;
+    assert.ok(digest, "active verification has no durable recovery binding");
+    const bytes = await readFile(packetPath);
+    assert.equal(digestPacket(bytes), digest, "verification recovery packet changed");
+    const packet = JSON.parse(bytes);
+    assert.deepEqual(packet.identity, executionIdentity, "verification inputs changed");
+    assert.equal(packet.attemptNumber, spent);
+    assert.equal(packet.mission.streamId, streamId);
+    assert.ok(existing.attempts[packet.mission.attemptId], "recovery attempt missing from Ledger");
+    assert.equal(remoteRefHead(repositoryRoot, remoteName, packet.candidate.remoteRef), packet.candidate.head, "remote candidate changed");
+    recovery = { packet, digest, eventId: started.id };
+    firstAttemptNumber = spent;
+  } else {
+    closedOrphanedAttemptIds = await closeOrphanedAttempts({
+      ledger, streamId, actor: { id: "service:repository-runner-resume", kind: "service" },
+    });
+    if (spent >= attemptBudget) throw new Error(`Work ${work.id} has spent its attempt budget of ${attemptBudget}`);
+    firstAttemptNumber = spent + 1;
+  }
   // Earlier attempts were refused by the verifier before this process
   // existed. Their words come back from the durable refusal records, bound to
   // the Ledger's own failing verification events, so the repair attempt is
@@ -580,129 +600,140 @@ if (resuming) {
 try {
   repositoryRun: {
   for (let attemptNumber = firstAttemptNumber; attemptNumber <= attemptBudget; attemptNumber += 1) {
-    run = await new CrewSupervisor({
-      plan: parseCrewPlan({
-        id: `crew:${work.id}:attempt-${attemptNumber}`.slice(0, 200),
-        objective: work.objective,
-        baseRevision,
-        maxParallel: 1,
-        missions: [
-          {
-            work,
-            workspace: { strategy: "fresh", mode: "isolated-write" },
-            requiredCapabilities: ["guardedToolMediation"],
-            allowDangerousWorker: false,
-            // The Work is opened once, by the first attempt. Every later
-            // attempt joins that same open Work rather than declaring a
-            // second one.
-            continuesWork: resuming || attemptNumber > 1,
-            priorAttemptEvidence,
-          },
-        ],
-      }),
-      ledger,
-      workerCatalog: workers,
-      workspaceProvider,
-      router,
-      context,
-      refiner,
-      actor,
-      ...(args["correlation-id"] === undefined ? {} : { correlationId: args["correlation-id"] }),
-    }).run();
+    let resumeStartedEventId;
+    let recoveryPacketDigest;
+    if (recovery) {
+      ({ candidate, mission } = recovery.packet);
+      resumeStartedEventId = recovery.eventId;
+      recoveryPacketDigest = recovery.digest;
+      recovery = null;
+      workspace = await workspaceProvider.acquire({ crewId: "crew:verification-recovery", work, baseRevision, mode: "isolated-write" });
+      git(workspace.executionRoot, ["-c", "core.hooksPath=/dev/null", "checkout", "--detach", candidate.head]);
+    } else {
+      run = await new CrewSupervisor({
+        plan: parseCrewPlan({
+          id: `crew:${work.id}:attempt-${attemptNumber}`.slice(0, 200),
+          objective: work.objective,
+          baseRevision,
+          maxParallel: 1,
+          missions: [
+            {
+              work,
+              workspace: { strategy: "fresh", mode: "isolated-write" },
+              requiredCapabilities: ["guardedToolMediation"],
+              allowDangerousWorker: false,
+              // The Work is opened once, by the first attempt. Every later
+              // attempt joins that same open Work rather than declaring a
+              // second one.
+              continuesWork: resuming || attemptNumber > 1,
+              priorAttemptEvidence,
+            },
+          ],
+        }),
+        ledger,
+        workerCatalog: workers,
+        workspaceProvider,
+        router,
+        context,
+        refiner,
+        actor,
+        ...(args["correlation-id"] === undefined ? {} : { correlationId: args["correlation-id"] }),
+      }).run();
 
-    mission = run.receipt.missions[0];
-    assert.ok(mission, "Crew returned no mission receipt");
-    if (mission.attemptId) {
-      attemptUsage.set(mission.attemptId, mission.workerResult?.observedUsage);
-      attemptRuntimeControls.push({
+      mission = run.receipt.missions[0];
+      assert.ok(mission, "Crew returned no mission receipt");
+      if (mission.attemptId) {
+        attemptUsage.set(mission.attemptId, mission.workerResult?.observedUsage);
+        attemptRuntimeControls.push({
+          attemptId: mission.attemptId,
+          workerProviderId: mission.workerProviderId ?? undefined,
+          model: mission.workerResult?.runtime?.model,
+          effortLevel: mission.workerResult?.runtime?.effortLevel,
+        });
+      }
+      // Crew already recorded this attempt as failed, including a worker that
+      // finished without producing a candidate. The Ledger holds that outcome
+      // and the operator routes it from there; repeating the same attempt blind
+      // would only spend the budget, so the run ends on its receipt.
+      if (mission.status === "failed" && mission.attemptId && mission.streamId) {
+        const failureEvents = await ledger.replay(mission.streamId);
+        const failed = failureEvents.find(
+          (event) => event.type === "attempt.failed" && event.attemptId === mission.attemptId,
+        );
+        if (failed) {
+          attempts.push({
+            attemptNumber,
+            attemptId: mission.attemptId,
+            candidateHead: null,
+            verificationStatus: null,
+            failedCheckIds: [],
+            failure: failed.payload.reason,
+          });
+          persistedBoard = projectBoard(failureEvents);
+          ledgerHeadDigest = (await ledger.integrity()).headDigest;
+          await emitReceipt({
+            schema: "rhiz/repository-work-run/v1",
+            generatedAt: new Date().toISOString(),
+            outcome: "attempt-failed",
+            repositoryRoot,
+            workId: work.id,
+            baseRevision,
+            remoteName,
+            preparation: preparation === null ? null : { command: preparation.command, args: preparation.args },
+            workerProviderId: mission.workerProviderId ?? null,
+            attempts,
+            attemptBudget,
+            resume: resuming ? { firstAttemptNumber, closedOrphanedAttemptIds, carriedRefusals } : null,
+            ledgerRoot,
+            candidate: null,
+            verification: null,
+            board: {
+              state: persistedBoard.state,
+              violationCount: persistedBoard.violations.length,
+              accepted: false,
+              integration: persistedBoard.integration,
+            },
+            checkpoint: null,
+            ledgerHeadDigest,
+            ...(benchmarkCaseId === null
+              ? {}
+              : {
+                  benchmarkRun: benchmarkRunFor({
+                    outcome: "failed",
+                    verified: false,
+                    evidenceRefs: [failed.id],
+                  }),
+                }),
+          });
+          process.exitCode = 1;
+          break repositoryRun;
+        }
+      }
+      assert.equal(
+        mission.status,
+        "execution-finished",
+        mission.error ?? "repository Work did not finish execution",
+      );
+      assert.equal(mission.projectionViolationCount, 0, "Crew produced Board violations");
+      assert.deepEqual(mission.changeViolations, [], "worker exceeded Work write scope");
+      assert.ok(mission.streamId && mission.taskId && mission.attemptId && mission.workspace);
+
+      workspace = run.workspaces.find(
+        (item) => item.workspaceId === mission.workspace.workspaceId,
+      );
+      assert.ok(workspace, "Crew did not retain the SHIP workspace for verification");
+      const preCommitSnapshot = await workspaceProvider.snapshot(workspace);
+      candidate = preserveCandidateRemotely({
+        repositoryRoot,
+        remoteName,
+        executionRoot: workspace.executionRoot,
+        expectedBaseRevision: baseRevision,
+        workId: work.id,
         attemptId: mission.attemptId,
-        workerProviderId: mission.workerProviderId ?? undefined,
-        model: mission.workerResult?.runtime?.model,
-        effortLevel: mission.workerResult?.runtime?.effortLevel,
+        snapshot: preCommitSnapshot,
+        allowed: candidatePathScopesFromResources(work.writeScope),
       });
     }
-    // Crew already recorded this attempt as failed, including a worker that
-    // finished without producing a candidate. The Ledger holds that outcome
-    // and the operator routes it from there; repeating the same attempt blind
-    // would only spend the budget, so the run ends on its receipt.
-    if (mission.status === "failed" && mission.attemptId && mission.streamId) {
-      const failureEvents = await ledger.replay(mission.streamId);
-      const failed = failureEvents.find(
-        (event) => event.type === "attempt.failed" && event.attemptId === mission.attemptId,
-      );
-      if (failed) {
-        attempts.push({
-          attemptNumber,
-          attemptId: mission.attemptId,
-          candidateHead: null,
-          verificationStatus: null,
-          failedCheckIds: [],
-          failure: failed.payload.reason,
-        });
-        persistedBoard = projectBoard(failureEvents);
-        ledgerHeadDigest = (await ledger.integrity()).headDigest;
-        await emitReceipt({
-          schema: "rhiz/repository-work-run/v1",
-          generatedAt: new Date().toISOString(),
-          outcome: "attempt-failed",
-          repositoryRoot,
-          workId: work.id,
-          baseRevision,
-          remoteName,
-          preparation: preparation === null ? null : { command: preparation.command, args: preparation.args },
-          workerProviderId: mission.workerProviderId ?? null,
-          attempts,
-          attemptBudget,
-          resume: resuming ? { firstAttemptNumber, closedOrphanedAttemptIds, carriedRefusals } : null,
-          ledgerRoot,
-          candidate: null,
-          verification: null,
-          board: {
-            state: persistedBoard.state,
-            violationCount: persistedBoard.violations.length,
-            accepted: false,
-            integration: persistedBoard.integration,
-          },
-          checkpoint: null,
-          ledgerHeadDigest,
-          ...(benchmarkCaseId === null
-            ? {}
-            : {
-                benchmarkRun: benchmarkRunFor({
-                  outcome: "failed",
-                  verified: false,
-                  evidenceRefs: [failed.id],
-                }),
-              }),
-        });
-        process.exitCode = 1;
-        break repositoryRun;
-      }
-    }
-    assert.equal(
-      mission.status,
-      "execution-finished",
-      mission.error ?? "repository Work did not finish execution",
-    );
-    assert.equal(mission.projectionViolationCount, 0, "Crew produced Board violations");
-    assert.deepEqual(mission.changeViolations, [], "worker exceeded Work write scope");
-    assert.ok(mission.streamId && mission.taskId && mission.attemptId && mission.workspace);
-
-    workspace = run.workspaces.find(
-      (item) => item.workspaceId === mission.workspace.workspaceId,
-    );
-    assert.ok(workspace, "Crew did not retain the SHIP workspace for verification");
-    const preCommitSnapshot = await workspaceProvider.snapshot(workspace);
-    candidate = preserveCandidateRemotely({
-      repositoryRoot,
-      remoteName,
-      executionRoot: workspace.executionRoot,
-      expectedBaseRevision: baseRevision,
-      workId: work.id,
-      attemptId: mission.attemptId,
-      snapshot: preCommitSnapshot,
-      allowed: candidatePathScopesFromResources(work.writeScope),
-    });
     if (governedPolicy) {
       const policyTreeEntry = git(repositoryRoot, ["ls-tree", "-z", candidate.head, "--", governedPolicy.path]).split("\0").filter(Boolean);
       if (governedPolicy.mode === "overlay") {
@@ -715,6 +746,20 @@ try {
     assert.equal(committedSnapshot.head, candidate.head);
     assert.deepEqual(committedSnapshot.changedPaths, candidate.changedPaths);
 
+    if (!resumeStartedEventId && benchmarkCaseId === null) {
+      const bytes = JSON.stringify({
+        identity: executionIdentity, attemptNumber, candidate,
+        mission: { streamId: mission.streamId, taskId: mission.taskId, attemptId: mission.attemptId,
+          workerProviderId: mission.workerProviderId, workspace: { workspaceId: mission.workspace.workspaceId },
+          workspaceBefore: { digest: mission.workspaceBefore?.digest },
+          workspaceAfter: { digest: mission.workspaceAfter?.digest } },
+      });
+      const tempPacket = packetPath + "." + globalThis.crypto.randomUUID();
+      await writeFile(tempPacket, bytes, { mode: 0o600, flag: "wx", flush: true });
+      await rename(tempPacket, packetPath);
+      recoveryPacketDigest = digestPacket(bytes);
+    }
+
     verification = await new VerificationEngine({
       ledger,
       workspaceProvider,
@@ -726,6 +771,8 @@ try {
       contractRevision: 1,
       workspace,
       expectedSnapshot: committedSnapshot,
+      recoveryPacketDigest,
+      resumeStartedEventId,
       plan: verificationPlan,
     });
     assert.equal(verification.target.head, candidate.head);
@@ -890,7 +937,9 @@ try {
       id: `checkpoint:${work.id}`.slice(0, 200),
       class: "integration-candidate",
       parentIntegrationHead: baseRevision,
-      workspaceId: workspace.workspaceId,
+      // The checkpoint belongs to the authoring attempt. Its verification
+      // result separately identifies the workspace where checks ran.
+      workspaceId: mission.workspace.workspaceId,
       changedResources: candidate.changedPaths.map((path) => ({
         kind: "path",
         resource: path,
