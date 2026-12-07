@@ -291,6 +291,73 @@ test("operator CLI: --help as the first argument prints usage and exits 0, as an
   }
 });
 
+const OPERATOR_COMMANDS = ["start", "route", "status", "resume", "review", "accept", "reject", "harvest"];
+
+test("operator CLI: each command's help lists exactly the options its parser accepts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rhiz-operator-help-"));
+  try {
+    for (const command of OPERATOR_COMMANDS) {
+      const bogus = spawnSync(process.execPath, [cli, command, "--bogus-option", "x"], { cwd: dir, encoding: "utf8" });
+      assert.equal(bogus.status, 1, bogus.stderr);
+      const accepted = /Available options: (.+)$/m.exec(bogus.stderr)?.[1];
+      assert.ok(accepted, bogus.stderr);
+      const parsed = accepted.split(", ").map((item) => item.replace(/^--/, "")).sort();
+      const help = spawnSync(process.execPath, [cli, command, "--help"], { cwd: dir, encoding: "utf8" });
+      assert.equal(help.status, 0, help.stderr);
+      const listed = [...new Set([...help.stdout.matchAll(/--([a-z][a-z-]*)/g)].map((match) => match[1]))].sort();
+      assert.deepEqual(listed, parsed, `${command} --help must list every option it accepts`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("operator CLI: help names --correlation-id and --governed-convergence-envelope", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rhiz-operator-help-start-"));
+  try {
+    for (const args of [["start", "--help"], ["--help"]]) {
+      const help = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8" });
+      assert.equal(help.status, 0, help.stderr);
+      assert.match(help.stdout, /--correlation-id/, args.join(" "));
+      assert.match(help.stdout, /--governed-convergence-envelope/, args.join(" "));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("operator CLI refuses contradictory reviewer settings before opening any repository", () => {
+  const missingRepo = join(tmpdir(), `rhiz-missing-repo-${process.pid}-${Date.now()}`);
+  const commandPath = "/no/such/place/reviewer-secret-path.sh";
+  const cases = [
+    { args: ["review", "--reviewer", "claude", "--reviewer-command", commandPath] },
+    { args: ["review", "--reviewer", "command"] },
+  ];
+  for (const { args } of cases) {
+    const result = spawnSync(process.execPath, [cli, ...args, "--repo", missingRepo], { encoding: "utf8" });
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes("--reviewer"), result.stderr);
+    assert.ok(result.stderr.includes("--reviewer-command"), result.stderr);
+    assert.doesNotMatch(result.stderr, /reviewer-secret-path/, "the supplied command path must not be echoed");
+    assert.doesNotMatch(result.stderr, /not a git repository|ENOENT/, "the repository must not be opened");
+  }
+});
+
+test("operator CLI refuses a missing required option before opening any repository", () => {
+  const missingRepo = join(tmpdir(), `rhiz-missing-repo-${process.pid}-${Date.now()}`);
+  const cases = [
+    { args: ["start", "--verify", "plan.json"], message: /start needs --contract/ },
+    { args: ["accept"], message: /accept needs --reason/ },
+    { args: ["harvest"], message: /harvest needs an exact Work id/ },
+  ];
+  for (const { args, message } of cases) {
+    const result = spawnSync(process.execPath, [cli, ...args, "--repo", missingRepo], { encoding: "utf8" });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
+    assert.doesNotMatch(result.stderr, /not a git repository|ENOENT/, "the repository must not be opened");
+  }
+});
+
 test("operator CLI binds a build before execution and retains a correction across Harvest retries", async () => {
   const f = fixture();
   try {
