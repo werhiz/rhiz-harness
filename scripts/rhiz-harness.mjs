@@ -56,25 +56,49 @@ function usage() {
   ].join("\n");
 }
 
+const commandOptions = new Map([
+  ["start", ["contract", "verify", "prepare", "base", "local-config", "correlation-id", "governed-convergence-envelope"]],
+  ["route", ["contract", "workers"]],
+  ["status", []],
+  ["resume", []],
+  ["review", ["reviewer", "reviewer-command", "review-material", "model"]],
+  ["accept", ["reason"]],
+  ["reject", ["reason", "correction"]],
+  ["harvest", []],
+]);
+
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const positional = [];
-  const values = {};
+  if (!command || ["help", "--help", "-h"].includes(command)) {
+    return { command, values: { help: true } };
+  }
+  const options = commandOptions.get(command);
+  if (!options) throw new Error(`unknown command ${command}\n\n${usage()}`);
+  let work;
+  const values = Object.create(null);
   for (let i = 0; i < rest.length; i += 1) {
     const value = rest[i];
-    if (value === "--json") { values.json = true; continue; }
     if (value === "--help" || value === "-h") { values.help = true; continue; }
+    if (value === "--json") { values.json = true; continue; }
     if (value.startsWith("--")) {
+      const name = value.slice(2);
+      if (name !== "repo" && !options.includes(name)) {
+        const allowed = ["repo", "json", "help", ...options].map(option => `--${option}`).join(", ");
+        throw new Error(`${command} does not accept ${value}. Available options: ${allowed}`);
+      }
       const next = rest[i + 1];
       if (next === undefined || next.startsWith("--")) throw new Error(`missing value for ${value}`);
-      values[value.slice(2)] = next;
+      if (Object.hasOwn(values, name)) throw new Error(`${command} received ${value} twice; supply one value`);
+      values[name] = next;
       i += 1;
       continue;
     }
-    positional.push(value);
+    if (work !== undefined || command === "start" || command === "route") {
+      throw new Error(`${command}: unexpected argument ${value}`);
+    }
+    work = value;
   }
-  if (positional.length > 1) throw new Error(`unexpected argument ${positional[1]}`);
-  return { command, work: positional[0], values };
+  return { command, work, values };
 }
 
 function git(cwd, args) {
@@ -305,7 +329,7 @@ async function status(repo, query, values) {
     `  ${digest.readyToAccept} ready to accept  ${digest.recovered} recovered` +
     `  interventions/accepted ${perOutcome === null ? "n/a" : perOutcome.toFixed(2)}` +
     `  decisions/accepted ${digest.decisionsPerAcceptedOutcome === null ? "n/a" : digest.decisionsPerAcceptedOutcome.toFixed(2)}` +
-    `  observed spend ${digest.observedCostUsd === null ? "not reported" : money(digest.observedCostUsd)}\n`,
+    `  observed spend ${digest.observedCostUsd === null ? "not reported" : money(digest.observedCostUsd)}  (cost reported for ${digest.worksWithObservedCost}/${digest.works} Work)\n`,
   );
   for (const item of unreadable) process.stdout.write(`UNREADABLE Ledger ${item.directory}: ${item.error}\n`);
   return unreadable.length > 0 ? 2 : 0;
@@ -616,7 +640,7 @@ async function previewRoute(repo, values) {
 
 async function main() {
   const { command, work, values } = parseArgs(process.argv.slice(2));
-  if (!command || command === "help" || command === "--help" || command === "-h" || values.help) {
+  if (values.help) {
     process.stdout.write(`${usage()}\n`);
     return 0;
   }
