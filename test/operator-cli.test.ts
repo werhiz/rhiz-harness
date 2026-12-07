@@ -167,6 +167,29 @@ function json(result: ReturnType<typeof spawnSync>) {
   return JSON.parse(String(result.stdout));
 }
 
+test("invalid operator arguments are diagnosed before accessing the repository", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rhiz-operator-args-"));
+  try {
+    const cases = [
+      { args: ["status", "--verify", "plan.json"], message: /status does not accept --verify/ },
+      { args: ["start", "--verfy", "plan.json"], message: /start does not accept --verfy/ },
+      { args: ["route", "work:ignored"], message: /route: unexpected argument work:ignored/ },
+      { args: ["accept", "--reason", "first", "--reason", "second"], message: /accept received --reason twice/ },
+    ];
+    for (const { args, message } of cases) {
+      const result = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8" });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, message);
+      assert.doesNotMatch(result.stderr, /not a git repository/);
+    }
+    const help = spawnSync(process.execPath, [cli, "start", "--help"], { cwd: dir, encoding: "utf8" });
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /--contract/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("operator CLI: start, status, review, accept, and the Router learns from the accepted Work", () => {
   const f = fixture();
   try {

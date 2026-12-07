@@ -96,6 +96,7 @@ export interface OperatorDigest {
   firstAttemptSuccesses: number;
   estimatedCostUsd: number;
   observedCostUsd: number | null;
+  worksWithObservedCost: number;
   humanInterventions: number;
   humanDecisions: number;
   /** The North Star: human interventions per accepted outcome. Null before the first one. */
@@ -256,6 +257,7 @@ function nextActionFor(
 export function summarizeOperatorWorks(statuses: readonly OperatorWorkStatus[]): OperatorDigest {
   const count = (outcome: OperatorWorkMetrics["outcome"]) => statuses.filter((item) => item.metrics.outcome === outcome).length;
   const accepted = count("accepted");
+  const reporting = statuses.filter((item) => item.metrics.observedCostUsd !== null);
   const humanInterventions = statuses.reduce((total, item) => total + item.metrics.humanInterventions, 0);
   const humanDecisions = statuses.reduce((total, item) => total + item.metrics.humanDecisions, 0);
   return {
@@ -269,7 +271,8 @@ export function summarizeOperatorWorks(statuses: readonly OperatorWorkStatus[]):
     repairAttempts: statuses.reduce((total, item) => total + item.metrics.repairAttempts, 0),
     firstAttemptSuccesses: statuses.filter((item) => item.metrics.firstAttemptSuccess).length,
     estimatedCostUsd: statuses.reduce((total, item) => total + item.metrics.estimatedCostUsd, 0),
-    observedCostUsd: statuses.some((item) => item.metrics.observedCostUsd !== null)
+    worksWithObservedCost: reporting.length,
+    observedCostUsd: reporting.length > 0
       ? statuses.reduce((total, item) => total + (item.metrics.observedCostUsd ?? 0), 0)
       : null,
     humanInterventions,
