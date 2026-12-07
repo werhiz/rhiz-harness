@@ -80,9 +80,9 @@ function parseArgs(argv) {
     const value = rest[i];
     if (value === "--help" || value === "-h") { values.help = true; continue; }
     if (value === "--json") { values.json = true; continue; }
-    if (value.startsWith("-")) {
+    if (value.startsWith("--")) {
       const name = value.slice(2);
-      if (!value.startsWith("--") || (name !== "repo" && !options.includes(name))) {
+      if (name !== "repo" && !options.includes(name)) {
         const allowed = ["repo", "json", "help", ...options].map(option => `--${option}`).join(", ");
         throw new Error(`${command} does not accept ${value}. Available options: ${allowed}`);
       }

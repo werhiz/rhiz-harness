@@ -182,6 +182,10 @@ test("invalid operator arguments are diagnosed before accessing the repository",
       assert.match(result.stderr, message);
       assert.doesNotMatch(result.stderr, /not a git repository/);
     }
+    git(dir, ["init", "-q"]);
+    const legacy = spawnSync(process.execPath, [cli, "status", "-legacy"], { cwd: dir, encoding: "utf8" });
+    assert.equal(legacy.status, 1);
+    assert.match(legacy.stderr, /no Work matches -legacy/i);
     const help = spawnSync(process.execPath, [cli, "start", "--help"], { cwd: dir, encoding: "utf8" });
     assert.equal(help.status, 0);
     assert.match(help.stdout, /--contract/);
