@@ -44,6 +44,7 @@ SOFTWARE.
 
 | Package | License | Relationship |
 | --- | --- | --- |
+| [fs-native-extensions](https://github.com/holepunchto/fs-native-extensions) 1.6.0 | Apache-2.0 | Pinned dependency behind `adapters/local/` for kernel-backed exclusive Ledger writer custody; no source copied. |
 | [zod](https://github.com/colinhacks/zod) | MIT | Runtime dependency. Not redistributed in this repository. |
 | `@deepseek-ai/*` DeepSeek Harness (DSH) packages | Repository: MIT. The npm packages `dsh-sdk-client`, `dsh-subagent`, `dsh-subagent-claude-code`, `dsh-subagent-codex`, `dsh-subprocess`, `dsh-subprocess-local` declare BSD-3-Clause; `@deepseek-ai/cordis` declares MIT. | Optional peer dependencies behind `adapters/dsh/`. Rhiz Harness calls their public API and redistributes none of their code. |
 
