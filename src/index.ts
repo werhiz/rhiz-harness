@@ -9,6 +9,7 @@ export * from "./contract-bound-authority.js";
 export * from "./crew.js";
 export * from "./design-intelligence.js";
 export * from "./disposable.js";
+export * from "./evidence-envelope.js";
 export * from "./failure-taxonomy.js";
 export * from "./follow-through.js";
 export * from "./guard.js";
