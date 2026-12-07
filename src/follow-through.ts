@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { candidateUnproduced, projectBoard } from "./board.js";
+import { candidateUnproduced, isContinuableWorkState, isTerminalWorkState, projectBoard } from "./board.js";
 import { CrewMissionSchema, CrewSupervisor, type CrewRunHandle, type CrewSupervisorOptions } from "./crew.js";
 import type { EventLedger } from "./ledger.js";
 import { summarizeOperatorWork } from "./operator.js";
@@ -78,7 +78,7 @@ function projectFollowThrough(assignment: FollowThroughAssignment, events: reado
     const active = attempts.filter(attempt => attempt.state === "running" || attempt.state === "blocked");
     if (events.some(event => event.workId !== workId || event.streamId !== streamIdForWork(workId)) || board.violations.length > 0) {
       action = "resolve"; reason = "Work stream has identity or projection violations";
-    } else if (["accepted", "rejected", "cancelled"].includes(board.state)) {
+    } else if (isTerminalWorkState(board.state)) {
       action = "closed"; reason = `Work is ${board.state}`;
     } else if (board.contract && JSON.stringify(board.contract) !== JSON.stringify(assignment.mission.work)) {
       action = "resolve"; reason = "Assignment differs from canonical Work; refresh the assignment";
@@ -108,7 +108,7 @@ function projectFollowThrough(assignment: FollowThroughAssignment, events: reado
         action = "resolve"; reason = "A failed Attempt needs an explicit repair plan before another worker is assigned";
       } else if (attempts.some(attempt => attempt.contractRevision !== board.contractRevision)) {
         action = "resolve"; reason = "Amended Work requires an explicit continuation decision";
-      } else if (!["proposed", "verifying", "unverifiable", "failed"].includes(board.state)) {
+      } else if (!isContinuableWorkState(board.state)) {
         action = "resolve"; reason = `Work state ${board.state} requires an explicit continuation decision`;
       } else if (Object.keys(board.tasks).length > 0 && attempts.length === 0) {
         action = "resolve"; reason = "An earlier assignment failed before an Attempt; repair its dispatch configuration";

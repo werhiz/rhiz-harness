@@ -2,7 +2,7 @@ import { z } from "zod";
 import { HttpEffectBroker, getHttpEffectPolicyBindings, type HttpEffectBinding } from "./http-effects.js";
 
 import { DigestScopeSchema } from "./workspace-digest.js";
-import { projectBoard } from "./board.js";
+import { isContinuableWorkState, projectBoard } from "./board.js";
 import { proveContractBoundCategoryAuthority } from "./contract-bound-authority.js";
 import type { EventLedger } from "./ledger.js";
 import { streamIdForWork } from "./refiner.js";
@@ -994,13 +994,7 @@ export class CrewSupervisor {
         if (JSON.stringify(existing.contract) !== JSON.stringify(work)) {
           throw new Error(`continued Work ${work.id} does not match its canonical contract`);
         }
-        const continuableStates: ReadonlySet<WorkState> = new Set([
-          "proposed",
-          "verifying",
-          "unverifiable",
-          "failed",
-        ]);
-        if (!continuableStates.has(existing.state) || existing.activeVerification !== null || existing.activeReview !== null) {
+        if (!isContinuableWorkState(existing.state) || existing.activeVerification !== null || existing.activeReview !== null) {
           throw new Error(`continued Work ${work.id} is not open for another attempt (state=${existing.state})`);
         }
         const attemptsUsed = Object.keys(existing.attempts).length;
