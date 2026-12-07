@@ -452,7 +452,10 @@ test("kernel writer custody survives contenders and releases after actual owner 
         child.once("error", reject);
         child.once("exit", () => reject(new Error(`owner exited before readiness: ${errors}`)));
       });
-      await assert.rejects(DurableEventLedger.open({ directory }), /already open/);
+      await assert.rejects(DurableEventLedger.open({ directory }), {
+        name: "LedgerLockedError",
+        message: "ledger is already open: writer lease held",
+      });
       child.kill("SIGKILL"); await exited;
       const recovered = await DurableEventLedger.open({ directory });
       try { assert.equal((await recovered.integrity()).recoveredStaleLock, true); }

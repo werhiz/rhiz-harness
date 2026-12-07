@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -191,6 +191,53 @@ test("invalid operator arguments are diagnosed before accessing the repository",
     assert.match(help.stdout, /--contract/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("operator finishes an interrupted independent verification without another worker or command", async () => {
+  const f = fixture();
+  const workId = "work:interrupted-verification";
+  const files = f.writeWork(workId, true);
+  const plan = planFor(workId);
+  // Leave the ordinary verifier running long enough to interrupt the runner at
+  // a durable event, regardless of checkout or worker startup time.
+  for (const check of plan.checks) check.config.args[1] += ";setTimeout(() => {}, 1200)";
+  writeFileSync(files.verify, JSON.stringify(plan));
+  const directory = join(f.repo, ".git", "rhiz-harness", "ledgers", "work-interrupted-verification");
+  const child = spawn(process.execPath, [cli, "start", "--contract", files.contract, "--verify", files.verify, "--repo", f.repo, "--json"], {
+    env: { ...process.env, RHIZ_CODEX_COMMAND: f.codex, TMPDIR: f.root }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", data => { stdout += data; });
+  child.stderr.on("data", data => { stderr += data; });
+  const ended = new Promise<number | null>((resolve, reject) => { child.once("close", resolve); child.once("error", reject); });
+  try {
+    const deadline = Date.now() + 45000;
+    let interrupted = false;
+    while (Date.now() < deadline && child.exitCode === null) {
+      if ((await readDurableLedgerEvents(directory)).some(event => event.type === "verification.started")) {
+        const lock = JSON.parse(readFileSync(join(directory, "events.jsonl.lock"), "utf8"));
+        process.kill(lock.pid, "SIGKILL");
+        interrupted = true;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    assert.ok(interrupted, stderr);
+    assert.equal(await ended, 0, stderr);
+    const { status, receipt } = JSON.parse(stdout);
+    assert.equal(status.state, "reviewing");
+    assert.equal(status.attempts.total, 1);
+    assert.equal(receipt.verification.status, "pass");
+    assert.equal(receipt.verification.checks.length, 2);
+    const events = await readDurableLedgerEvents(directory);
+    assert.equal(events.filter(e => e.type === "verification.started").length, 1);
+    assert.equal(events.filter(e => e.type === "verification.result").length, 1);
+    assert.equal(events.filter(e => e.type === "attempt.started").length, 1);
+    assert.equal(receipt.candidate.head, git(f.repo, ["rev-parse", receipt.candidate.rescueRef]));
+  } finally {
+    if (child.exitCode === null) child.kill();
+    rmSync(f.root, { recursive: true, force: true });
   }
 });
 

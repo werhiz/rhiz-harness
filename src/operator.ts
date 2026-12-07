@@ -79,7 +79,7 @@ export interface OperatorWorkStatus {
   contractRevision: number;
   objective: string | null;
   attempts: { total: number; finished: number; failed: number; active: number; budget: number | null };
-  verification: { latest: "pass" | "fail" | null; count: number };
+  verification: { latest: "pass" | "fail" | null; count: number; recoveryAvailable?: true };
   review: { latest: "pass" | "fail" | null; count: number; required: boolean };
   readiness: { ready: boolean; reasons: readonly string[] };
   violations: number;
@@ -204,9 +204,12 @@ export function summarizeOperatorWork(events: readonly HarnessEvent[]): Operator
       && (event.type === "work.created" || event.type === "work.accepted")).length,
     elapsedMs: elapsed(events),
   };
+  const recoveryAvailable = events.some(event =>
+    event.type === "verification.started" && event.payload.verificationId === board.activeVerification?.id &&
+    event.evidence.some(ref => ref.kind === "receipt" && ref.id === "verification-recovery:v1"));
   const { nextAction, nextActionReason } = nextActionFor(
     board, readiness.ready, readiness.blockers, active, budget, readiness.verificationEventId,
-    noCandidateAccount(events, board),
+    noCandidateAccount(events, board), recoveryAvailable,
   );
   return {
     workId,
@@ -215,7 +218,7 @@ export function summarizeOperatorWork(events: readonly HarnessEvent[]): Operator
     contractRevision: board.contractRevision,
     objective: board.contract?.objective ?? null,
     attempts: { total: attempts.length, finished, failed, active, budget },
-    verification: { latest: latestStatus(board.verifications, board.contractRevision), count: board.verifications.length },
+    verification: { latest: latestStatus(board.verifications, board.contractRevision), count: board.verifications.length, ...(recoveryAvailable ? { recoveryAvailable: true as const } : {}) },
     review: { latest: latestStatus(board.reviews, board.contractRevision), count: board.reviews.length, required: reviewRequired },
     readiness: { ready: readiness.ready, reasons: readiness.reasons },
     violations: board.violations.length,
@@ -236,6 +239,7 @@ function nextActionFor(
   budget: number | null,
   verificationEventId: string | undefined,
   noCandidate?: string,
+  recoverableVerification = false,
 ): { nextAction: OperatorNextAction; nextActionReason: string } {
   if (isTerminalWorkState(board.state)) {
     return { nextAction: "none", nextActionReason: `Work is ${board.state}` };
@@ -254,6 +258,7 @@ function nextActionFor(
     return { nextAction: "review", nextActionReason: "verified, waiting on an independent review" };
   }
   if (active > 0) return { nextAction: "resume", nextActionReason: `${active} attempt(s) have no terminal event` };
+  if (recoverableVerification) return { nextAction: "resume", nextActionReason: "resume independent verification of the preserved candidate" };
   const spent = Object.keys(board.attempts).length;
   if (budget !== null && spent >= budget) {
     return {
