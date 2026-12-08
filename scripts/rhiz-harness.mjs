@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { harnessGitRefSegment, validateGovernedConvergencePolicy } from "../dist/adapters/git/index.js";
 import { DurableEventLedger } from "../dist/adapters/local/durable-ledger.js";
 import { readVerifierRefusals } from "../dist/adapters/local/verifier-refusals.js";
-import { readRepositoryWorkLedgers } from "../dist/adapters/local/work-ledgers.js";
+import { readRepositoryWorkEvents, readRepositoryWorkLedgers } from "../dist/adapters/local/work-ledgers.js";
 import {
   acceptOperatorWork,
   recordOperatorReview,
@@ -23,7 +23,9 @@ import {
   summarizeOperatorWork,
   summarizeOperatorWorks,
 } from "../dist/src/operator.js";
+import { InMemoryRouterWorkerRegistry, routeWorker } from "../dist/src/router.js";
 import { RefinerBridge } from "../dist/src/refiner-bridge.js";
+import { isBlockingReviewSeverity } from "../dist/src/board.js";
 import { streamIdForWork } from "../dist/src/refiner.js";
 import { parseWorkContract } from "../dist/src/schemas.js";
 
@@ -32,22 +34,127 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 // A review that saw only a prefix of the diff cannot honestly pass the whole of it.
 const MAX_REVIEW_DIFF_BYTES = Number(process.env.RHIZ_REVIEW_MAX_DIFF_BYTES) > 0 ? Number(process.env.RHIZ_REVIEW_MAX_DIFF_BYTES) : 200_000;
 
-function usage() {
+const HELP_WORDS = ["help", "--help", "-h"];
+const COMMON_OPTIONS = ["repo", "json", "help"];
+
+// The one declaration of the command line. Help text and parseArgs both read it.
+//   work:     "none" (no positional), "optional", or "required" (a Work id)
+//   options:  value-taking options; `required` ones must be supplied
+//   values:   for an option with a closed set of values, what each value
+//             requires (`requires`) or forbids (`forbids`) among the other
+//             options, with the `reason` the error gives
+const COMMANDS = deepFreeze([
+  {
+    name: "start",
+    work: "none",
+    summary: ["run SHIP Work in an isolated worktree until it is verified or its budget is spent"],
+    options: [
+      { name: "contract", value: "<work.json>", required: true, description: "the Work contract" },
+      { name: "verify", value: "<plan.json>", required: true, description: "the verification plan" },
+      { name: "prepare", value: "<prepare.json>", description: "preparation input for the Work" },
+      { name: "base", value: "<rev>", description: "revision to start from (default: HEAD)" },
+      { name: "local-config", value: "<local.json>", description: "local model worker configuration, pinned for resume" },
+      { name: "correlation-id", value: "<id>", description: "correlation id recorded on the Work's Ledger events" },
+      {
+        name: "governed-convergence-envelope",
+        value: "<envelope.json>",
+        description: "validated governed policy envelope; required for fixed Horizon convergence Work, refused for generic Work",
+      },
+    ],
+  },
+  {
+    name: "route",
+    work: "none",
+    summary: ["preview worker selection using repository history"],
+    options: [
+      { name: "contract", value: "<work.json>", required: true, description: "the Work contract to route" },
+      { name: "workers", value: "<catalog.json>", required: true, description: "Router worker catalog" },
+    ],
+  },
+  { name: "status", work: "optional", summary: ["what every Work is doing and what it needs next"], options: [] },
+  { name: "resume", work: "optional", summary: ["continue non-terminal Work in its existing Ledger"], options: [] },
+  {
+    name: "review",
+    work: "optional",
+    summary: ["independent review of the verified candidate diff, recorded on the Board"],
+    options: [
+      {
+        name: "reviewer",
+        value: "<claude|command>",
+        description: "reviewer to run (default: claude)",
+        values: {
+          claude: { forbids: ["reviewer-command"], reason: "the Claude reviewer runs no supplied command" },
+          command: { requires: ["reviewer-command"], reason: "the command reviewer runs the program you name" },
+        },
+      },
+      { name: "reviewer-command", value: "<path>", description: "program that reads the review prompt on stdin and prints a JSON verdict" },
+      { name: "review-material", value: "git:<commit>:artifact.json", description: "whole immutable supplemental evidence, read as data" },
+      { name: "model", value: "<id>", description: "Claude model for the claude reviewer" },
+    ],
+  },
+  {
+    name: "accept",
+    work: "optional",
+    summary: ["the Board decision; hands the outcome to Router and Refiner"],
+    options: [{ name: "reason", value: "<why>", required: true, description: "why this outcome is accepted, recorded on the Board" }],
+  },
+  {
+    name: "reject",
+    work: "required",
+    summary: ["record a human correction and Harvest"],
+    options: [
+      { name: "reason", value: "<why>", required: true, description: "why the Work is rejected, recorded on the Board" },
+      { name: "correction", value: "<json>", required: true, description: "human correction document: {correction, evidence}" },
+    ],
+  },
+  { name: "harvest", work: "required", summary: ["resume proposal generation from durable closed Work"], options: [] },
+]);
+
+function deepFreeze(value) {
+  for (const item of Object.values(value)) {
+    if (item !== null && typeof item === "object") deepFreeze(item);
+  }
+  return Object.freeze(value);
+}
+
+function findCommand(name) {
+  return COMMANDS.find((command) => command.name === name);
+}
+
+function flagText(option) {
+  return `--${option.name}${option.value ? ` ${option.value}` : ""}`;
+}
+
+function synopsis(command) {
+  const parts = [`rhiz-harness ${command.name}`];
+  if (command.work === "required") parts.push("<work>");
+  if (command.work === "optional") parts.push("[work]");
+  for (const option of command.options) {
+    parts.push(option.required ? flagText(option) : `[${flagText(option)}]`);
+  }
+  return parts.join(" ");
+}
+
+function commandHelp(command) {
+  const lines = [`  ${synopsis(command)}`];
+  for (const line of command.summary) lines.push(`      ${line}`);
+  // Pad to this command's longest flag, so a long option never breaks the column.
+  const width = Math.max(0, ...command.options.map((option) => flagText(option).length));
+  for (const option of command.options) {
+    lines.push(`      ${flagText(option).padEnd(width)}  ${option.description}${option.required ? " (required)" : ""}`);
+  }
+  return lines;
+}
+
+// Help for one command, or for every command when no known command is named.
+function usage(name) {
+  const selected = findCommand(name) ? [findCommand(name)] : COMMANDS;
   return [
     "Usage: rhiz-harness <command> [work] [options]",
     "",
-    "  start  --contract <work.json> --verify <plan.json> [--prepare <prepare.json>] [--base <rev>] [--local-config <local.json>]",
-    "         run SHIP Work in an isolated worktree until it is verified or its budget is spent",
-    "  status [work]                 what every Work is doing and what it needs next",
-    "  resume [work]                 continue non-terminal Work in its existing Ledger",
-    "  review [work] [--reviewer claude|command] [--reviewer-command <path>] [--model <id>]",
-    "         [--review-material git:<commit>:artifact.json] whole immutable supplemental evidence",
-    "         independent review of the verified candidate diff, recorded on the Board",
-    "  accept [work] --reason <why>  the Board decision; hands the outcome to Router and Refiner",
-    "  reject <work> --reason <why> --correction <json>  record a human correction and Harvest",
-    "  harvest <work>               resume proposal generation from durable closed Work",
+    ...selected.flatMap(commandHelp),
     "",
-    "Common options: --repo <path> (default: current directory), --json",
+    "Common options: --repo <path> (default: current directory), --json, --help",
     "[work] is a Work id or a unique prefix. With no [work], resume, review, and accept",
     "act on the most recently active Work that needs that action.",
   ].join("\n");
@@ -55,23 +162,62 @@ function usage() {
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const positional = [];
-  const values = {};
+  if (!command || HELP_WORDS.includes(command)) {
+    return { command, values: { help: true } };
+  }
+  const spec = findCommand(command);
+  if (!spec) throw new Error(`unknown command ${command}\n\n${usage()}`);
+  const declared = new Map(spec.options.map((option) => [option.name, option]));
+  let work;
+  const values = Object.create(null);
   for (let i = 0; i < rest.length; i += 1) {
     const value = rest[i];
-    if (value === "--json") { values.json = true; continue; }
     if (value === "--help" || value === "-h") { values.help = true; continue; }
+    if (value === "--json") { values.json = true; continue; }
     if (value.startsWith("--")) {
+      const name = value.slice(2);
+      if (name !== "repo" && !declared.has(name)) {
+        const allowed = [...COMMON_OPTIONS, ...declared.keys()].map((option) => `--${option}`).join(", ");
+        throw new Error(`${command} does not accept ${value}. Available options: ${allowed}`);
+      }
       const next = rest[i + 1];
       if (next === undefined || next.startsWith("--")) throw new Error(`missing value for ${value}`);
-      values[value.slice(2)] = next;
+      if (Object.hasOwn(values, name)) throw new Error(`${command} received ${value} twice; supply one value`);
+      values[name] = next;
       i += 1;
       continue;
     }
-    positional.push(value);
+    if (work !== undefined || spec.work === "none") {
+      throw new Error(`${command}: unexpected argument ${value}`);
+    }
+    work = value;
   }
-  if (positional.length > 1) throw new Error(`unexpected argument ${positional[1]}`);
-  return { command, work: positional[0], values };
+  if (values.help) return { command, work, values };
+  if (spec.work === "required" && work === undefined) throw new Error(`${command} needs an exact Work id`);
+  for (const option of spec.options) {
+    if (option.required && values[option.name] === undefined) {
+      throw new Error(`${command} needs ${flagText(option)}`);
+    }
+  }
+  for (const option of spec.options) {
+    if (!option.values || values[option.name] === undefined) continue;
+    const chosen = values[option.name];
+    if (!Object.hasOwn(option.values, chosen)) {
+      throw new Error(`${command}: --${option.name} must be one of ${Object.keys(option.values).join(", ")}`);
+    }
+    const rule = option.values[chosen];
+    for (const other of rule.forbids ?? []) {
+      if (values[other] !== undefined) {
+        throw new Error(`${command}: --${option.name} and --${other} conflict: ${rule.reason}; remove --${other} or change --${option.name}`);
+      }
+    }
+    for (const other of rule.requires ?? []) {
+      if (values[other] === undefined) {
+        throw new Error(`${command}: --${option.name} needs --${other}: ${rule.reason}`);
+      }
+    }
+  }
+  return { command, work, values };
 }
 
 function git(cwd, args) {
@@ -191,7 +337,19 @@ function runRunner(args, receiptPath, logPath) {
 async function runAndReport(repo, workId, runnerArgs, values) {
   const dir = operatorDir(repo, workId);
   const receiptPath = join(dir, "receipt.json");
-  const { code, signal } = await runRunner(runnerArgs, receiptPath, join(dir, "runner.log"));
+  const logPath = join(dir, "runner.log");
+  let result = await runRunner(runnerArgs, receiptPath, logPath);
+  // Only restart a crashed child while this operator still owns the request.
+  // Each retry replays the exact saved candidate. Explicit interrupts stop here.
+  for (let restart = 0; restart < 3 && result.signal; restart += 1) {
+    if (["SIGINT", "SIGHUP"].includes(result.signal)) break;
+    const { works } = await loadWorks(repo);
+    const current = works.find(item => item.status.workId === workId);
+    if (current?.status.nextAction !== "resume" || !current.status.verification.recoveryAvailable) break;
+    const args = runnerArgs.includes("--resume") ? runnerArgs : [...runnerArgs, "--resume", "true"];
+    result = await runRunner(args, receiptPath, logPath);
+  }
+  const { code, signal } = result;
   const receipt = await readJsonIfPresent(receiptPath);
   const { works } = await loadWorks(repo);
   const work = works.find((item) => item.status.workId === workId);
@@ -206,9 +364,6 @@ async function runAndReport(repo, workId, runnerArgs, values) {
 }
 
 async function start(repo, values) {
-  for (const required of ["contract", "verify"]) {
-    if (!values[required]) throw new Error(`start needs --${required}`);
-  }
   const contract = parseWorkContract(await readJson(resolve(values.contract)));
   const governedEnvelope = values["governed-convergence-envelope"];
   if (contract.id.startsWith("work:horizon-convergence-") && !governedEnvelope) throw new Error("fixed Horizon convergence Work requires its validated governed policy envelope");
@@ -302,7 +457,7 @@ async function status(repo, query, values) {
     `  ${digest.readyToAccept} ready to accept  ${digest.recovered} recovered` +
     `  interventions/accepted ${perOutcome === null ? "n/a" : perOutcome.toFixed(2)}` +
     `  decisions/accepted ${digest.decisionsPerAcceptedOutcome === null ? "n/a" : digest.decisionsPerAcceptedOutcome.toFixed(2)}` +
-    `  observed spend ${digest.observedCostUsd === null ? "not reported" : money(digest.observedCostUsd)}\n`,
+    `  observed spend ${digest.observedCostUsd === null ? "not reported" : money(digest.observedCostUsd)}  (cost reported for ${digest.worksWithObservedCost}/${digest.works} Work)\n`,
   );
   for (const item of unreadable) process.stdout.write(`UNREADABLE Ledger ${item.directory}: ${item.error}\n`);
   return unreadable.length > 0 ? 2 : 0;
@@ -413,10 +568,20 @@ function extractVerdict(text) {
   if (verdict.status !== "pass" && verdict.status !== "fail") throw new Error("reviewer verdict has no pass/fail status");
   if (typeof verdict.summary !== "string" || verdict.summary.trim().length === 0) throw new Error("reviewer verdict has no summary");
   const severities = new Set(["info", "low", "medium", "high", "critical"]);
-  const findings = Array.isArray(verdict.findings)
-    ? verdict.findings.filter((item) => severities.has(item?.severity) && typeof item?.summary === "string" && item.summary.trim())
-    : [];
-  return { status: verdict.status, summary: verdict.summary.trim(), findings };
+  if (!Array.isArray(verdict.findings) || verdict.findings.some((item) =>
+    !severities.has(item?.severity) || typeof item?.summary !== "string" || !item.summary.trim())) {
+    throw new Error("reviewer verdict has malformed findings; refusing to discard review evidence");
+  }
+  if (verdict.findings.length > 50) throw new Error("review exceeds 50 findings; consolidate the findings before recording");
+  const findings = verdict.findings;
+  // A provider's summary status cannot override its own blocking defects.
+  // Fail closed and retain the contradictory report as inspectable evidence.
+  const blocking = findings.some((finding) => isBlockingReviewSeverity(finding.severity));
+  const status = blocking ? "fail" : verdict.status;
+  const summary = blocking && verdict.status === "pass"
+    ? `Reviewer declared pass with blocking findings: ${verdict.summary.trim()}`
+    : verdict.summary.trim();
+  return { status, summary, findings };
 }
 
 // Only what the provider itself reported. Absent fields stay absent: a review
@@ -434,13 +599,12 @@ function observedUsageFrom(envelope) {
 }
 
 function runReviewer(values, prompt, cwd) {
+  // parseArgs has already refused contradictory reviewer settings.
   if (values.reviewer === "command" || values["reviewer-command"]) {
     const command = values["reviewer-command"];
-    if (!command) throw new Error("--reviewer command needs --reviewer-command <path>");
     const output = execFileSync(resolve(command), [], { cwd, input: prompt, encoding: "utf8", maxBuffer: MAX_BUFFER });
     return { verdict: extractVerdict(output), reviewer: { id: `reviewer:command:${resolve(command)}`.slice(0, 200), kind: "verifier" }, costUsd: null, usage: null, model: null };
   }
-  if ((values.reviewer ?? "claude") !== "claude") throw new Error(`unknown reviewer ${values.reviewer}`);
   const args = ["-p", "--output-format", "json", "--permission-mode", "plan", ...(values.model ? ["--model", values.model] : [])];
   const raw = execFileSync(process.env.RHIZ_CLAUDE_COMMAND || "claude", args, { cwd, input: prompt, encoding: "utf8", maxBuffer: MAX_BUFFER, timeout: 15 * 60 * 1000 });
   const envelope = JSON.parse(raw);
@@ -522,7 +686,6 @@ async function review(repo, query, values) {
 }
 
 async function accept(repo, query, values) {
-  if (!values.reason) throw new Error("accept needs --reason <why this outcome is accepted>");
   const actor = human(repo);
   const { works } = await loadWorks(repo);
   const work = pickWork(works, query, "accept");
@@ -561,7 +724,6 @@ async function accept(repo, query, values) {
 }
 
 async function reject(repo, query, values) {
-  if (!query || !values.reason || !values.correction) throw new Error("reject needs an exact Work, --reason and --correction <json>");
   const { works } = await loadWorks(repo);
   const work = pickWork(works, query, "none");
   if (work.status.workId !== query) throw new Error("rejection requires the exact Work id");
@@ -576,7 +738,6 @@ async function reject(repo, query, values) {
 }
 
 async function harvest(repo, query) {
-  if (!query) throw new Error("harvest needs an exact Work id");
   const { works } = await loadWorks(repo);
   const work = pickWork(works, query, "none");
   if (work.status.workId !== query) throw new Error("Harvest requires the exact Work id");
@@ -587,14 +748,28 @@ async function harvest(repo, query) {
   return 0;
 }
 
+async function previewRoute(repo, values) {
+  const contract = parseWorkContract(await readJson(resolve(values.contract)));
+  const workers = await readJson(resolve(values.workers));
+  if (!Array.isArray(workers) || !workers.length) throw new Error("--workers must contain a nonempty array of Router worker descriptors");
+  const registry = new InMemoryRouterWorkerRegistry(workers);
+  const { events, unreadable } = await readRepositoryWorkEvents(repo.commonDir);
+  if (unreadable.length) throw new Error(`incomplete routing history: ${unreadable.map(item => item.directory).join(", ")}`);
+  const evidenceEvents = events.filter(item => item.workId !== contract.id);
+  const decision = await routeWorker(registry, null, { contract, evidenceEvents });
+  process.stdout.write(values.json ? JSON.stringify(decision, null, 2) + "\n" : decision.rationale.reason + "\n");
+  return decision.selected ? 0 : 2;
+}
+
 async function main() {
   const { command, work, values } = parseArgs(process.argv.slice(2));
-  if (!command || command === "help" || command === "--help" || command === "-h" || values.help) {
-    process.stdout.write(`${usage()}\n`);
+  if (values.help) {
+    process.stdout.write(`${usage(command)}\n`);
     return 0;
   }
   const repo = repository(values);
   switch (command) {
+    case "route": return previewRoute(repo, values);
     case "start": return start(repo, values);
     case "status": return status(repo, work, values);
     case "resume": return resume(repo, work, values);

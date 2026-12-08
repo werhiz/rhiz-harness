@@ -316,6 +316,41 @@ test("Verify binds deterministic evidence to the exact target and acceptance rem
   assert.equal(state, "accepted");
 });
 
+test("resuming Verify binds the original plan, target, verifier and packet before running checks", async () => {
+  const value = await setup();
+  const request = {
+    streamId: value.streamId, work: value.contract, contractRevision: 1,
+    workspace: value.workspaceProvider.workspace, expectedSnapshot: value.workspaceProvider.snapshotValue,
+    plan: plan(), recoveryPacketDigest: "sha256:" + "a".repeat(64),
+  };
+  const original = await value.engine.verify(request);
+  const interrupted = new InMemoryEventLedger();
+  for (const event of await value.ledger.replay(value.streamId)) {
+    await interrupted.append(event);
+    if (event.id === original.verificationStartedEventId) break;
+  }
+  const refused = new ScriptedVerifier("verifier:test", { status: "fail" });
+  const engine = (actor: ActorRef) => new VerificationEngine({
+    ledger: interrupted, workspaceProvider: value.workspaceProvider,
+    verifierCatalog: new VerifierCatalog(refused), verifier: actor,
+  });
+  const resume = { ...request, resumeStartedEventId: original.verificationStartedEventId };
+  const message = /does not match the active verifier, exact target and plan/;
+  await assert.rejects(() => engine(verifier).verify(request), message);
+  await assert.rejects(() => engine(verifier).verify({ ...resume, recoveryPacketDigest: "sha256:" + "b".repeat(64) }), message);
+  await assert.rejects(() => engine(verifier).verify({ ...resume, plan: { ...resume.plan, id: "plan:replacement" } }), message);
+  await assert.rejects(() => engine({ id: "verifier:other", kind: "verifier" }).verify(resume), message);
+  value.workspaceProvider.snapshotValue.head = "different-head";
+  await assert.rejects(() => engine(verifier).verify(resume), message);
+  value.workspaceProvider.snapshotValue.head = "abc123";
+  assert.deepEqual(refused.calls, []);
+  const result = await engine(verifier).verify(resume);
+  assert.equal(result.verificationStartedEventId, original.verificationStartedEventId);
+  assert.equal(result.verificationId, original.verificationId);
+  assert.equal(result.status, "fail");
+  assert.deepEqual(refused.calls, ["check:primary", "check:negative-control"]);
+});
+
 test("a worker cannot cross the acceptance seam, while a human acceptance authority can", async () => {
   const value = await setup();
   const receipt = await value.engine.verify({

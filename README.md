@@ -1,6 +1,6 @@
 # Rhiz Harness
 
-**A coding harness for humans and agents being prepared for open-source release.**
+**An open-source coding harness for humans and agents.**
 
 Rhiz Harness turns models, coding agents, tools, runtimes, repositories, and humans into a disciplined engineering system with bounded authority, independent verification, durable evidence, and learning that compounds across Work.
 
@@ -20,17 +20,22 @@ The current engineering phase is convergence: make those pieces operate as one t
 - [Examples](docs/EXAMPLES.md)
 - [Security model](docs/SECURITY_MODEL.md)
 - [Repository Work runner](docs/REPOSITORY_WORK_RUNNER.md)
+- [Follow-through supervision](docs/FOLLOW_THROUGH.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security reporting](SECURITY.md)
 
 ## Current operator path
 
-Install dependencies and run the canonical repository gate:
+Use Node `24.19.0` and npm `11.17.0`, the repository and CI pins. Start from a source checkout:
 
 ```bash
-npm install
+git clone https://github.com/werhiz/rhiz-harness.git
+cd rhiz-harness
+npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 ```
+
+The complete gate includes adversarial proofs and can take tens of minutes. For a first build without model credentials, run `npm run build`; see [Getting Started](docs/GETTING_STARTED.md) for the first local contract example, expected output and full validation.
 
 Run the live Codex App Server canary when Codex is installed and authenticated:
 
@@ -54,6 +59,7 @@ Operate the same Work from start to accepted outcome with the operator loop
 ([ADR 0026](docs/decisions/0026-operator-loop-and-acceptance-driven-learning.md)):
 
 ```bash
+npm run operator -- route  --repo <repo> --contract work.json --workers workers.json --json
 npm run operator -- start  --repo <repo> --contract work.json --verify verification.json
 npm run operator -- status --repo <repo>             # state, next action, interventions per accepted outcome
 npm run operator -- resume --repo <repo> [work]      # continue non-terminal Work in its own Ledger
@@ -62,6 +68,18 @@ npm run operator -- accept --repo <repo> [work] --reason "why this outcome is ac
 npm run operator -- reject --repo <repo> [work] --reason "why it failed" --correction correction.json
 npm run operator -- harvest --repo <repo> [work]     # retry interrupted Harvest without duplicate proposals
 ```
+
+`route` previews the native Router's recommendation for a supplied catalog. It reads
+the repository's Work ledgers without starting a worker. Each entry in `workers.json`
+uses the executor's stable ID and a Router descriptor, for example:
+
+```json
+[{"workerId":"agent:example","role":"shipper","model":"example","displayName":"Example","supportedWorkTypes":["SHIP"],"maxContextTokens":32000,"costPer1kTokensUsd":0.002,"avgLatencyMs":1200}]
+```
+
+The JSON result includes all candidates, their evidence, and the reason for
+selection. Live execution uses the providers registered by the host and the Work's
+explicit preferences. The repository runner pins its configured execution provider.
 
 `accept` is the human Board decision. It hands the closed Work to the Refiner and to Router
 evidence, so the next Work in the repository is routed on accepted outcomes. It does not merge.
@@ -105,11 +123,7 @@ Rhiz Harness is standalone. Rhiz Protocol is a major Customer Zero and may suppl
 
 Rhiz Harness is open source under the [Apache License 2.0](LICENSE). Upstream work it derives from is attributed in [`NOTICE`](NOTICE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), with per-module records in [`provenance/`](provenance/).
 
-This is an alpha. Contracts change between commits, and no release line is supported yet. Install from Git at an exact commit:
-
-```bash
-npm install github:werhiz/rhiz-harness#<commit>
-```
+This is an alpha. Contracts change between commits, and no release line is supported yet. Use the source checkout above. For reproducibility, check out the full commit SHA you intend to evaluate before installing dependencies. A successful source build does not establish npm distribution support.
 
 The npm package is not published yet. `package.json` keeps `"private": true` so nothing reaches the registry by accident; the rest of the public-release gate is tracked in the [Open Source Release Checklist](docs/OPEN_SOURCE_RELEASE_CHECKLIST.md).
 
@@ -119,7 +133,7 @@ Development began in a private repository, and this repository's history starts 
 
 ## North Star
 
-> **Reduce human interventions per independently verified successful outcome while improving reliability, learning, and organizational capability over time.**
+> **Measure coding-agent delivery by merged PRs per human message. Track human interventions per independently verified outcome across all Work.**
 
 ## Architecture authority
 

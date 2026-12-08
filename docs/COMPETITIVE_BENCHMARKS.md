@@ -34,6 +34,16 @@ Instinct and Grok Bot are service comparisons: record the observed service
 version and date when a source revision is unavailable. Do not imply source
 access or identical model configuration where the service does not expose it.
 
+## Additional comparator: EOS (2026-12-05)
+
+[EOS](https://github.com/novaspivack/eos) is a research input for repository-native
+multi-agent coordination and context recovery. Compare restart/handoff and
+concurrent claim behavior on the same repository and task, with the same
+models and budgets. Include stale revision, changed dependency, duplicate
+ownership and partial evidence controls. See [Portable agent handoff](AGENT_HANDOFF.md)
+for the independent Rhiz candidate and provenance boundary. No comparative
+execution or speedup is claimed; pin the comparator revision before testing.
+
 ## Two comparison tracks
 
 1. **Controlled harness experiment:** same model/provider/effort, repository base,

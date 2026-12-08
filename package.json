@@ -55,6 +55,7 @@
     "rhiz-harness": "scripts/rhiz-harness.mjs"
   },
   "dependencies": {
+    "fs-native-extensions": "1.6.0",
     "zod": "4.4.3"
   },
   "devDependencies": {

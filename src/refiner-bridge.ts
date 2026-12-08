@@ -1,17 +1,15 @@
-import type { ActorRef, HarnessEvent, RefinerProposal, RefinerProposalKind } from "./schemas.js";
+import type { ActorRef, HarnessEvent, RefinerEvidenceRef, RefinerProposal, RefinerProposalKind } from "./schemas.js";
 import type { EventLedger } from "./ledger.js";
 import { createHash } from "node:crypto";
 import { projectBoard } from "./board.js";
 import {
-  analyzeClosedWorkFromEvents,
+  analyzeWorkForProposals,
   buildProposedEvent,
   makeRefinerProposal,
   streamIdForWork,
   DEFAULT_REFINER_CONFIG,
   type RefinerAnalysis,
   type RefinerConfig,
-  type FailureTaxonomy,
-  type SuccessTaxonomy,
 } from "./refiner.js";
 
 /**
@@ -66,9 +64,10 @@ export class RefinerBridge {
     const closure = [...sourceEvents].reverse().find((event) =>
       event.type === "work.accepted" || event.type === "work.rejected" || event.type === "work.cancelled" || event.type === "attempt.failed");
     if (!closure) throw new Error("Refiner requires a terminal Work or failed attempt");
-    const analysis = analyzeClosedWorkFromEvents(input.workId, sourceEvents, this.#config);
+    const { analysis, causesByKind } = analyzeWorkForProposals(input.workId, sourceEvents);
+    const evidenceRefs = proposalEvidenceRefs(sourceEvents, closure.id);
     const proposals: RefinerProposal[] = [];
-    for (const kind of new Set(analysis.candidateProposalKinds)) {
+    for (const [kind, causes] of causesByKind) {
       const proposalId = `proposal:${createHash("sha256").update(JSON.stringify([input.workId, closure.id, kind])).digest("hex")}`;
       const existing = events.find((event) => event.type === "refiner.proposed" && event.payload.proposal.id === proposalId);
       if (existing?.type === "refiner.proposed") {
@@ -78,22 +77,14 @@ export class RefinerBridge {
       const proposal = makeRefinerProposal({
         id: proposalId,
         workId: input.workId,
-        kind: kind as RefinerProposalKind,
-        title: proposalTitle(kind as RefinerProposalKind, analysis),
-        summary: proposalSummary(kind as RefinerProposalKind, analysis),
-        reasoning: `Classified as ${analysis.classifications.join(", ") || "no-classifications"}; ledger span ${analysis.ledgerSpanMs}ms over ${analysis.ledgerEventCount} events.`,
-        classification: (analysis.classifications[0] ?? "repeated-mistake") as FailureTaxonomy | SuccessTaxonomy,
-        evidenceRefs: sourceEvents.length === 0
-          ? []
-          : sourceEvents
-              .filter((event) => event.type === "work.created" || event.id === closure.id || event.type === "verification.result" || event.type === "review.result")
-              .slice(-4)
-              .map((event) => ({
-                ledgerEventId: event.id,
-                reasoning: `${event.type} observed at ${event.occurredAt}`,
-              })),
+        kind,
+        title: proposalTitle(kind, analysis),
+        summary: `Refiner proposes a ${kind} based on ${causes.join(", ")}.`,
+        reasoning: `Classified as ${causes.join(", ")}; ledger span ${analysis.ledgerSpanMs}ms over ${analysis.ledgerEventCount} events.`,
+        classification: causes[0],
+        evidenceRefs,
         draft: {
-          summary: `Auto-drafted from ${analysis.classifications.join(", ") || "no-classifications"}.`,
+          summary: `Auto-drafted from ${causes.join(", ")}.`,
           rationale: `Outcome: ${analysis.outcome}.`,
           reversibleUntil: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
           ...(closure.type === "work.rejected" && closure.payload.correction
@@ -128,13 +119,26 @@ export interface RefinerBridgeOptions {
   now?: () => string;
 }
 
-function proposalTitle(kind: RefinerProposalKind, analysis: RefinerAnalysis): string {
-  return `${kind} candidate from ${analysis.outcome} run (${analysis.ledgerEventCount} events)`;
+function proposalEvidenceRefs(events: readonly HarnessEvent[], closureId: string): RefinerEvidenceRef[] {
+  const recentProofIds = new Set(events
+    .filter((event) => event.type === "work.created" || event.id === closureId || event.type === "verification.result" || event.type === "review.result")
+    .slice(-4)
+    .map((event) => event.id));
+  // Keep the recent proof window without letting later passes erase the
+  // failures or decisions that explain a recovery or proposed repair.
+  return events.filter((event) =>
+    recentProofIds.has(event.id) ||
+    event.type === "work.created" ||
+    event.type === "attempt.failed" ||
+    event.type === "attempt.blocked" ||
+    event.type === "authority.denied" ||
+    ((event.type === "verification.result" || event.type === "review.result") && event.payload.status === "fail"))
+    .map((event) => ({
+      ledgerEventId: event.id,
+      reasoning: `${event.type} observed at ${event.occurredAt}`,
+    }));
 }
 
-function proposalSummary(kind: RefinerProposalKind, analysis: RefinerAnalysis): string {
-  const classifications = analysis.classifications.length > 0
-    ? analysis.classifications.join(", ")
-    : "no-classifications";
-  return `Refiner proposes a ${kind} based on ${classifications}.`;
+function proposalTitle(kind: RefinerProposalKind, analysis: RefinerAnalysis): string {
+  return `${kind} candidate from ${analysis.outcome} run (${analysis.ledgerEventCount} events)`;
 }

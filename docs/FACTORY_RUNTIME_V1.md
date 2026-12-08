@@ -51,7 +51,8 @@ npm run factory:observe -- --ledger <ledger-dir> --runs <receipts-dir>
 The output reads like this:
 
 ```text
-North Star: 1.4 human interventions per verified outcome (… coverage complete).
+Merged PRs per human message: unavailable (no coding delivery evidence).
+Interventions: 1.4 human interventions per verified outcome (… coverage complete).
   ship / worker:codex / model-a: 91% verified completion, 0.6 interventions/outcome, $3.10 median cost (n=22).
   ship / worker:claude / model-b: 64% verified completion, 2.7 interventions/outcome, $2.40 median cost (n=14).
 Waste: 9 unverified runs (…), 4 failed and 2 blocked attempts, 3 verified Works awaiting a Board decision.
@@ -76,6 +77,23 @@ Replay replay:…: improved (descriptive).
 ```
 
 The numbers above illustrate the format. They are not results.
+
+### Gate an iterative improvement
+
+```bash
+npm run factory:replay -- --experiment replay.json --pairs pairs.json --require-improvement
+```
+
+The optional flag exits successfully only when the canonical replay verdict is
+`improved`; valid but mixed, regressed, or unchanged results exit 1, as do invalid
+or insufficient trials. Ordinary reporting retains its existing exit behavior.
+Preserve the result and paired receipts even when the gate refuses a candidate.
+
+This is a positive-evidence gate, not a promotion, statistical significance,
+cost-budget, or deployment decision. Repeat controlled trials as appropriate,
+keep independent verification fixed, and use the existing Refiner and named
+authority to promote accepted improvements. A model or provider change uses the
+same paired Work and verifier; no provider is privileged by this gate.
 
 ### Rules the results obey
 

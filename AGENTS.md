@@ -57,6 +57,8 @@ intent
 → Refiner learning
 ```
 
+When joining existing repository Work, use the read-only [agent handoff](docs/AGENT_HANDOFF.md) from a built checkout before requesting repeated context. Execution still goes through the canonical operator and Guard.
+
 For substantial work:
 
 - start from a current open issue, reproduced defect, benchmark gap, or constitutional requirement;

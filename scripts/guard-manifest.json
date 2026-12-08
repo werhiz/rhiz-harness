@@ -2,6 +2,34 @@
   "$comment": "Each entry names one safety guard, the exact code that enforces it, and the test that must go red when that code is removed. A guard with no falsifying test is not a guard, it is a comment that compiles.",
   "guards": [
     {
+      "id": "crew/dispatch-cursor-current",
+      "why": "A concurrent operator can finish or amend Work after coordinator inspection; stale dispatch must refuse before workspace acquisition or worker effects.",
+      "file": "src/crew.ts",
+      "remove": "      if (mission.expectedLastEventId !== undefined && (existingEvents.at(-1)?.id ?? null) !== mission.expectedLastEventId) {\n        throw new Error(`Work ${work.id} changed after dispatch inspection; inspect it again`);\n      }\n",
+      "testFile": "dist/test/follow-through-review.test.js"
+    },
+    {
+      "id": "follow-through/interface-needs-selected-design",
+      "why": "An interface assignment without its selected baseline and protected features permits a generic replacement instead of preserving the approved design.",
+      "file": "src/follow-through.ts",
+      "remove": "  if (value.deliveryKind === \"interface\" && value.designContinuity === undefined) {\n    ctx.addIssue({ code: \"custom\", path: [\"designContinuity\"], message: \"Interface delivery requires its selected design reference and protected features\" });\n  }\n",
+      "testFile": "dist/test/follow-through-design.test.js"
+    },
+    {
+      "id": "follow-through/design-contract-bound",
+      "why": "A design policy recorded beside an unbound contract cannot make visual and interaction proof mandatory for acceptance.",
+      "file": "src/follow-through.ts",
+      "remove": "  if (value.designContinuity !== undefined && JSON.stringify(withDesignContinuity(value.mission.work, value.designContinuity)) !== JSON.stringify(value.mission.work)) {\n    ctx.addIssue({ code: \"custom\", path: [\"mission\", \"work\"], message: \"Bind design continuity into the Work contract with withDesignContinuity before dispatch\" });\n  }\n",
+      "testFile": "dist/test/follow-through-design.test.js"
+    },
+    {
+      "id": "follow-through/finished-awaits-verification",
+      "why": "Finished worker execution must wait for independent verification rather than spend another Attempt or appear accepted.",
+      "file": "src/follow-through.ts",
+      "remove": "        action = \"verify\"; reason = \"Worker execution finished; verification or an explicit repair decision is required\";\n",
+      "testFile": "dist/test/follow-through.test.js"
+    },
+    {
       "id": "verify/command-capture-retains-exact-evidence",
       "why": "A trusted capture must retain the exact observed command, target and bounded outcome before its result can carry evidence; altered receipt identities cannot become verification proof.",
       "file": "adapters/local/command-verifier.ts",
@@ -26,14 +54,14 @@
       "id": "board/execution-actor-cannot-accept",
       "why": "An execution actor accepting its own Work is the self-certification the Constitution separates completion from acceptance to prevent.",
       "file": "src/board.ts",
-      "remove": "      if (executionActors.has(event.actor.id)) {\n        readiness.reasons.push(\"an execution actor cannot accept its own work\");\n        readiness.ready = false;\n      }\n",
+      "remove": "  if (executionActors.has(acceptor.id)) {\n    const reason = \"an execution actor cannot accept its own work\";\n    readiness.reasons.push(reason);\n    readiness.blockers.push({ code: \"self-acceptance\", reason });\n    readiness.ready = false;\n  }\n",
       "testFile": "dist/test/board.test.js"
     },
     {
       "id": "board/acceptance-requires-passing-verification",
       "why": "Acceptance without a qualifying verification is exactly the attempt.finished-means-accepted collapse Kernel 0.1 forbids.",
       "file": "src/board.ts",
-      "remove": "  if (contractNeedsVerification && !qualifyingVerification) {\n    reasons.push(board.integration === null\n      ? \"required passing verification for the current contract revision is missing\"\n      : \"required passing verification bound to the exact Work integration head is missing\");\n  }\n",
+      "remove": "  if (contractNeedsVerification && !qualifyingVerification) {\n    if (board.integration === null) block(\"verification-missing\", \"required passing verification for the current contract revision is missing\");\n    else block(\"integration-head-verification-missing\", \"required passing verification bound to the exact Work integration head is missing\");\n  }\n",
       "testFile": "dist/test/board.test.js"
     },
     {
@@ -213,7 +241,7 @@
     },
     {
       "id": "disposable/an-unresolvable-symlink-refuses-the-derivative",
-      "why": "A broken or cyclic link has no kernel witness of where it lands, and computing where it WOULD land means reimplementing partial path resolution — a clever containment proof that will eventually be wrong. Without this refusal a broken link whose target would land outside is accepted on no evidence at all.",
+      "why": "A broken or cyclic link has no kernel witness of where it lands, and computing where it WOULD land means reimplementing partial path resolution \u2014 a clever containment proof that will eventually be wrong. Without this refusal a broken link whose target would land outside is accepted on no evidence at all.",
       "file": "src/disposable.ts",
       "remove": "  throw new DerivativeLinkEscapeError(\n    unresolvable === \"ENOENT\"\n      ? `symlink ${relPath} -> ${target} is broken; where it would resolve once its target exists cannot be proven, so the derivative is refused`\n      : `symlink ${relPath} -> ${target} cannot be resolved by the kernel (${unresolvable}); a link with no kernel witness of where it lands cannot be proven contained`,\n    relPath,\n    target,\n  );\n",
       "testFile": "dist/test/disposable-symlinks.test.js"
@@ -320,7 +348,7 @@
       "id": "board/accepted-kinds-at-acceptance-gate",
       "why": "The acceptance reader must enforce acceptedKinds independently from the verification engine. Without this, if the engine's filter is removed, unaccepted evidence could reach acceptance.",
       "file": "src/board.ts",
-      "remove": "      const acceptable = evidence.some((item) => evidenceSatisfiesRequirement(requirement, item));\n      if (!acceptable) {\n        reasons.push(`required evidence ${requirement.id} is not satisfied by an accepted evidence kind`);\n      }\n",
+      "remove": "      const acceptable = evidence.some((item) => evidenceSatisfiesRequirement(requirement, item));\n      if (!acceptable) {\n        block(\"evidence-unsatisfied\", `required evidence ${requirement.id} is not satisfied by an accepted evidence kind`);\n      }\n",
       "testFile": "dist/test/verify.test.js"
     },
     {
@@ -367,14 +395,14 @@
     },
     {
       "id": "crew/dependency-output-is-not-spliced-into-objective",
-      "why": "Constitution §9 forbids prompt text as an enforcement boundary. A SHIP worker's free-text summary must not reach a downstream worker's instruction channel; the only path is the typed TaintedAttachment array, which the adapter renders as fenced data (#15).",
+      "why": "Constitution \u00a79 forbids prompt text as an enforcement boundary. A SHIP worker's free-text summary must not reach a downstream worker's instruction channel; the only path is the typed TaintedAttachment array, which the adapter renders as fenced data (#15).",
       "file": "src/crew.ts",
       "remove": "        taintedAttachments: missionContext.taintedAttachments,\n",
       "testFile": "dist/test/crew.test.js"
     },
     {
       "id": "crew/attempt-respects-deadline",
-      "why": "Constitution §10 requires bounded worker lifecycle waits alongside PID checks. Startup, result/observation lifecycle, SHIP authority preflight, post-result snapshot, and cancellation cleanup must all respect the attempt deadline; late startup handles or observations must not revive a closed Attempt. Removing this append omits the durable deadline failure required by the lifecycle regression.",
+      "why": "Constitution \u00a710 requires bounded worker lifecycle waits alongside PID checks. Startup, result/observation lifecycle, SHIP authority preflight, post-result snapshot, and cancellation cleanup must all respect the attempt deadline; late startup handles or observations must not revive a closed Attempt. Removing this append omits the durable deadline failure required by the lifecycle regression.",
       "file": "src/crew.ts",
       "remove": "        await append(\n          \"attempt.failed\",\n          { reason: `attempt deadline ${attemptDeadlineAt} exceeded at ${deadlineObservedAt}`, recoverable: false,\n            ...(result?.observedUsage ? { observedUsage: result.observedUsage } : {}) },\n          { taskId, attemptId, actor: workerActor },\n          deadlineObservedAt,\n        );\n",
       "testFile": "dist/test/crew-deadline.test.js"
@@ -626,7 +654,7 @@
     },
     {
       "id": "integration/convergence-producer-does-not-review",
-      "why": "The actual native producer refused packaging when a shared objective assigned it the independent reviewer’s packet inspection; producer and reviewer responsibilities must stay distinct.",
+      "why": "The actual native producer refused packaging when a shared objective assigned it the independent reviewer\u2019s packet inspection; producer and reviewer responsibilities must stay distinct.",
       "file": "adapters/git/governed-convergence-policy.ts",
       "remove": "Artifact producer only: ",
       "testFile": "dist/test/governed-convergence-policy.test.js"
@@ -709,11 +737,74 @@
       "testFile": "dist/test/crew.test.js"
     },
     {
+      "id": "runner/failed-attempt-ends-on-receipt",
+      "why": "Crew durably records a failed attempt, including a worker that changed nothing. Without this stop the runner asserted on it and died with an uncaught exception and no receipt, so the operator saw only a crash (issue #12).",
+      "file": "scripts/run-repository-work.mjs",
+      "remove": "          process.exitCode = 1;\n          break repositoryRun;\n",
+      "testFile": "dist/test/repository-runner-no-candidate.test.js"
+    },
+    {
       "id": "board/claimed-candidate-keeps-authorship-refusal",
       "why": "Once a verification claims a candidate, who wrote it is exactly the question. The no-candidate reason must step aside there, or a candidate with no Guard-allowed write would be reported as an empty attempt instead of unproven authorship.",
       "file": "src/board.ts",
       "remove": "  if (board.verifications.some((verification) => verification.contractRevision === board.contractRevision)) return true;\n",
       "testFile": "dist/test/no-candidate.test.js"
+    },
+    {
+      "id": "follow-through/delivery-pressure-refuses-new-ship",
+      "why": "An opted-in deployment-aware host must finish existing delivery or repair it before dispatching fresh implementation Work.",
+      "file": "src/follow-through.ts",
+      "remove": "        if (assignment.mission.work.type === \"SHIP\" && Object.keys(board.attempts).length === 0 && this.options.observeDelivery) {\n          const observation = await Promise.resolve().then(() => this.options.observeDelivery!()).catch(() => null);\n          const delivery = decideDeliveryHorizon(observation, Date.parse(TimestampSchema.parse(now())));\n          if (delivery.action !== \"build\") {\n            held.set(item.workId, `Delivery: ${delivery.action}. ${delivery.reason}`);\n            continue;\n          }\n        }\n",
+      "testFile": "dist/test/follow-through.test.js"
+    },
+    {
+      "id": "ledger/directory-sync-failure-propagation",
+      "why": "A directory open/sync/close failure must refuse lock, snapshot, archive or repair success; a file fsync cannot certify its directory entry.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "  if (failures.length === 1) throw failures[0];\n  if (failures.length > 1) throw new AggregateError(failures, \"Ledger directory sync failed\");\n",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
+    },
+    {
+      "id": "ledger/new-file-directory-barrier",
+      "why": "The first matching barrier publishes a newly created Ledger file before returning a writer; its absence must fail the creation-directory fault test without discarding committed records.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "    await syncDirectory(dirname(filePath));\n",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
+    },
+    {
+      "id": "ledger/new-file-fsync",
+      "why": "The first matching file fsync belongs to new Ledger creation; a failed file barrier must refuse the writer before any append can be acknowledged.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "await handle.sync(); ",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
+    },
+    {
+      "id": "ledger/failed-lock-publication-cleanup",
+      "why": "A failed lock write, file sync, close or directory publication must clean only the exclusively created inode, preserving replacement locks and committed Ledger data.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "          const current = await lstat(lockPath);\n          if (identity && current.dev === identity.dev && current.ino === identity.ino) {\n            await rm(lockPath);\n            await syncDirectory(dirname(lockPath));\n          }\n",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
+    },
+    {
+      "id": "ledger/ancestor-directory-publication",
+      "why": "Fresh creation and retries must refuse an unsynced ancestor entry before exposing a writer or archive receipt.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "    await syncDirectory(current);\n",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
+    },
+    {
+      "id": "ledger/kernel-writer-custody",
+      "why": "Only one opener may reclaim stale metadata or own a writer; process death releases the kernel lease without unlinking its inode.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "    if (!tryLock(handle.fd)) throw new LedgerLockedError(\"ledger is already open: writer lease held\");\n",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
+    },
+    {
+      "id": "ledger/snapshot-lifecycle-serialization",
+      "why": "Snapshot publication must retain writer ownership and serialize with close and any append that poisons the writer.",
+      "file": "adapters/local/durable-ledger.ts",
+      "remove": "    // Snapshot publication participates in the same append/close custody queue.\n    this.#appendQueue = operation.then(() => undefined, () => undefined);\n",
+      "testFile": "dist/test/durable-ledger-fsync.test.js"
     },
     {
       "id": "codex/native-review-cleanup-deadline",
@@ -896,34 +987,6 @@
       "file": "adapters/codex/native-artifact-identity.ts",
       "remove": "    if (info.isSymbolicLink() || (index < parts.length - 1 ? !info.isDirectory() : !info.isFile())) return undefined;\n",
       "testFile": "dist/test/native-artifact-digest.test.js"
-    },
-    {
-      "id": "ledger/directory-sync-failure-propagation",
-      "why": "A directory open/sync/close failure must refuse lock, snapshot, archive or repair success; a file fsync cannot certify its directory entry.",
-      "file": "adapters/local/durable-ledger.ts",
-      "remove": "  if (failures.length === 1) throw failures[0];\n  if (failures.length > 1) throw new AggregateError(failures, \"Ledger directory sync failed\");\n",
-      "testFile": "dist/test/durable-ledger-fsync.test.js"
-    },
-    {
-      "id": "ledger/new-file-directory-barrier",
-      "why": "The first matching barrier publishes a newly created Ledger file before returning a writer; its absence must fail the creation-directory fault test without discarding committed records.",
-      "file": "adapters/local/durable-ledger.ts",
-      "remove": "    await syncDirectory(dirname(filePath));\n",
-      "testFile": "dist/test/durable-ledger-fsync.test.js"
-    },
-    {
-      "id": "ledger/new-file-fsync",
-      "why": "The first matching file fsync belongs to new Ledger creation; a failed file barrier must refuse the writer before any append can be acknowledged.",
-      "file": "adapters/local/durable-ledger.ts",
-      "remove": "await handle.sync(); ",
-      "testFile": "dist/test/durable-ledger-fsync.test.js"
-    },
-    {
-      "id": "ledger/failed-lock-publication-cleanup",
-      "why": "A failed directory barrier while publishing an owned lock must release that same-token lock so the live process can reopen without discarding Ledger data.",
-      "file": "adapters/local/durable-ledger.ts",
-      "remove": "        try { await releaseLock(lockPath, token); } catch (cleanupError) {\n          throw new AggregateError([error, cleanupError], \"Ledger lock publication failed\");\n        }\n",
-      "testFile": "dist/test/durable-ledger-fsync.test.js"
     }
   ]
 }

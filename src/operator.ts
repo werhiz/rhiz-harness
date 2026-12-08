@@ -1,4 +1,14 @@
-import { acceptanceReadiness, attemptsWithoutCandidate, candidateUnproduced, projectBoard, type BoardProjection } from "./board.js";
+import {
+  acceptanceReadiness,
+  attemptsWithoutCandidate,
+  candidateUnproduced,
+  isBlockingReviewSeverity,
+  isTerminalWorkState,
+  projectBoard,
+  type BoardProjection,
+  type ReadinessBlocker,
+  type TerminalWorkState,
+} from "./board.js";
 import type { EventLedger } from "./ledger.js";
 import type { RefinerBridge } from "./refiner-bridge.js";
 import { countHumanInterventions, deriveWorkRecord, type RefinerAnalysis } from "./refiner.js";
@@ -36,7 +46,7 @@ export type OperatorNextAction = "resume" | "review" | "accept" | "none";
 
 export interface OperatorWorkMetrics {
   /** The organizational outcome, or `open` while the Work is not terminal. */
-  outcome: "accepted" | "rejected" | "cancelled" | "open";
+  outcome: TerminalWorkState | "open";
   attempts: number;
   failedAttempts: number;
   /** Attempts after the first. Each one is a repair the Harness paid for. */
@@ -69,7 +79,7 @@ export interface OperatorWorkStatus {
   contractRevision: number;
   objective: string | null;
   attempts: { total: number; finished: number; failed: number; active: number; budget: number | null };
-  verification: { latest: "pass" | "fail" | null; count: number };
+  verification: { latest: "pass" | "fail" | null; count: number; recoveryAvailable?: true };
   review: { latest: "pass" | "fail" | null; count: number; required: boolean };
   readiness: { ready: boolean; reasons: readonly string[] };
   violations: number;
@@ -96,6 +106,7 @@ export interface OperatorDigest {
   firstAttemptSuccesses: number;
   estimatedCostUsd: number;
   observedCostUsd: number | null;
+  worksWithObservedCost: number;
   humanInterventions: number;
   humanDecisions: number;
   /** The North Star: human interventions per accepted outcome. Null before the first one. */
@@ -170,9 +181,7 @@ export function summarizeOperatorWork(events: readonly HarnessEvent[]): Operator
   const budget = board.contract?.workerPolicy.maxAttempts ?? null;
   const readiness = acceptanceReadiness(board);
   const reviewRequired = board.contract?.verificationPolicy.reviewRequired ?? false;
-  const outcome: OperatorWorkMetrics["outcome"] = board.state === "accepted" || board.state === "rejected" || board.state === "cancelled"
-    ? board.state
-    : "open";
+  const outcome: OperatorWorkMetrics["outcome"] = isTerminalWorkState(board.state) ? board.state : "open";
   const record = deriveWorkRecord(events);
   const metrics: OperatorWorkMetrics = {
     outcome,
@@ -195,9 +204,12 @@ export function summarizeOperatorWork(events: readonly HarnessEvent[]): Operator
       && (event.type === "work.created" || event.type === "work.accepted")).length,
     elapsedMs: elapsed(events),
   };
+  const recoveryAvailable = events.some(event =>
+    event.type === "verification.started" && event.payload.verificationId === board.activeVerification?.id &&
+    event.evidence.some(ref => ref.kind === "receipt" && ref.id === "verification-recovery:v1"));
   const { nextAction, nextActionReason } = nextActionFor(
-    board, readiness.ready, readiness.reasons, active, budget, readiness.verificationEventId,
-    noCandidateAccount(events, board),
+    board, readiness.ready, readiness.blockers, active, budget, readiness.verificationEventId,
+    noCandidateAccount(events, board), recoveryAvailable,
   );
   return {
     workId,
@@ -206,7 +218,7 @@ export function summarizeOperatorWork(events: readonly HarnessEvent[]): Operator
     contractRevision: board.contractRevision,
     objective: board.contract?.objective ?? null,
     attempts: { total: attempts.length, finished, failed, active, budget },
-    verification: { latest: latestStatus(board.verifications, board.contractRevision), count: board.verifications.length },
+    verification: { latest: latestStatus(board.verifications, board.contractRevision), count: board.verifications.length, ...(recoveryAvailable ? { recoveryAvailable: true as const } : {}) },
     review: { latest: latestStatus(board.reviews, board.contractRevision), count: board.reviews.length, required: reviewRequired },
     readiness: { ready: readiness.ready, reasons: readiness.reasons },
     violations: board.violations.length,
@@ -222,27 +234,31 @@ export function summarizeOperatorWork(events: readonly HarnessEvent[]): Operator
 function nextActionFor(
   board: BoardProjection,
   ready: boolean,
-  reasons: readonly string[],
+  blockers: readonly ReadinessBlocker[],
   active: number,
   budget: number | null,
   verificationEventId: string | undefined,
   noCandidate?: string,
+  recoverableVerification = false,
 ): { nextAction: OperatorNextAction; nextActionReason: string } {
-  if (board.state === "accepted" || board.state === "rejected" || board.state === "cancelled") {
+  if (isTerminalWorkState(board.state)) {
     return { nextAction: "none", nextActionReason: `Work is ${board.state}` };
   }
   if (ready) return { nextAction: "accept", nextActionReason: "independently verified and ready for acceptance" };
-  if (reasons.some((reason) => reason.includes("latest independent review") && reason.includes("failed"))) {
+  const blocked = (code: ReadinessBlocker["code"]) => blockers.some((blocker) => blocker.code === code);
+  if (blocked("review-failed")) {
     return { nextAction: "review", nextActionReason: "the latest independent review failed; obtain a passing independent review, or amend or reject the Work" };
   }
   // A required review is missing even before execution or verification.
   // Only the Board's qualifying verification can make review the next step;
   // otherwise the CLI refuses both review (no target) and resume (wrong action).
-  const reviewMissing = reasons.some((reason) => reason.includes("independent passing review"));
+  // An attestation-only verification waits on the same independent passing review.
+  const reviewMissing = blocked("review-missing") || blocked("attestation-needs-review");
   if (reviewMissing && verificationEventId !== undefined && active === 0) {
     return { nextAction: "review", nextActionReason: "verified, waiting on an independent review" };
   }
   if (active > 0) return { nextAction: "resume", nextActionReason: `${active} attempt(s) have no terminal event` };
+  if (recoverableVerification) return { nextAction: "resume", nextActionReason: "resume independent verification of the preserved candidate" };
   const spent = Object.keys(board.attempts).length;
   if (budget !== null && spent >= budget) {
     return {
@@ -250,12 +266,13 @@ function nextActionFor(
       nextActionReason: `attempt budget ${budget} is spent; amend or reject the Work${noCandidate === undefined ? "" : ` (${noCandidate})`}`,
     };
   }
-  return { nextAction: "resume", nextActionReason: noCandidate ?? reasons[0] ?? `Work is ${board.state}` };
+  return { nextAction: "resume", nextActionReason: noCandidate ?? blockers[0]?.reason ?? `Work is ${board.state}` };
 }
 
 export function summarizeOperatorWorks(statuses: readonly OperatorWorkStatus[]): OperatorDigest {
   const count = (outcome: OperatorWorkMetrics["outcome"]) => statuses.filter((item) => item.metrics.outcome === outcome).length;
   const accepted = count("accepted");
+  const reporting = statuses.filter((item) => item.metrics.observedCostUsd !== null);
   const humanInterventions = statuses.reduce((total, item) => total + item.metrics.humanInterventions, 0);
   const humanDecisions = statuses.reduce((total, item) => total + item.metrics.humanDecisions, 0);
   return {
@@ -269,7 +286,8 @@ export function summarizeOperatorWorks(statuses: readonly OperatorWorkStatus[]):
     repairAttempts: statuses.reduce((total, item) => total + item.metrics.repairAttempts, 0),
     firstAttemptSuccesses: statuses.filter((item) => item.metrics.firstAttemptSuccess).length,
     estimatedCostUsd: statuses.reduce((total, item) => total + item.metrics.estimatedCostUsd, 0),
-    observedCostUsd: statuses.some((item) => item.metrics.observedCostUsd !== null)
+    worksWithObservedCost: reporting.length,
+    observedCostUsd: reporting.length > 0
       ? statuses.reduce((total, item) => total + (item.metrics.observedCostUsd ?? 0), 0)
       : null,
     humanInterventions,
@@ -321,11 +339,26 @@ export interface OperatorReviewInput extends OperatorWriteOptions {
 /** Record one complete, independent review lifecycle against the current contract revision. */
 export async function recordOperatorReview(input: OperatorReviewInput): Promise<OperatorWorkStatus> {
   const reviewer = ActorRefSchema.parse(input.reviewer);
+  const findings = input.findings ?? [];
+  // Never truncate away the evidence that can defeat a pass.
+  if (findings.length > 50) throw new OperatorError("review exceeds 50 findings; consolidate the findings before recording");
+  const blocking = findings.some((finding) => isBlockingReviewSeverity(finding.severity));
+  const status = blocking ? "fail" : input.status;
+  const summary = blocking && input.status === "pass"
+    ? `Reviewer declared pass with blocking findings: ${input.summary}`
+    : input.summary;
   const events = await input.ledger.replay(input.streamId);
   const { workId } = single(events);
   const board = projectBoard(events);
-  if (board.state === "accepted" || board.state === "rejected" || board.state === "cancelled") {
+  if (isTerminalWorkState(board.state)) {
     throw new OperatorError(`Work ${workId} is ${board.state}; a review can no longer change it`);
+  }
+  // A failed attempt is still continuable. An arbitrary library review must
+  // not move it into reviewing without the proof the CLI already requires.
+  if (board.integration
+    ? board.integration.headProof === null
+    : latestStatus(board.verifications, board.contractRevision) !== "pass") {
+    throw new OperatorError(`Work ${workId} has no verified current candidate to review`);
   }
   if (Object.values(board.attempts).some((attempt) => attempt.executionProvenance.some((actor) => actor.id === reviewer.id))) {
     throw new OperatorError(`reviewer ${reviewer.id} executed this Work and cannot review it independently`);
@@ -366,7 +399,7 @@ export async function recordOperatorReview(input: OperatorReviewInput): Promise<
   const candidates: HarnessEvent[] = [
     ...interrupted,
     parseHarnessEvent({ ...base, ...at(), id: `event:review:${idFactory()}`, type: "review.started", evidence: [], payload: { reviewId, contractRevision } }),
-    ...(input.findings ?? []).slice(0, 50).map((finding) => parseHarnessEvent({
+    ...findings.map((finding) => parseHarnessEvent({
       ...base,
       ...at(),
       id: `event:review:${idFactory()}`,
@@ -383,8 +416,8 @@ export async function recordOperatorReview(input: OperatorReviewInput): Promise<
       payload: {
         reviewId,
         contractRevision,
-        status: input.status,
-        summary: input.summary.slice(0, 2000),
+        status,
+        summary: summary.slice(0, 2000),
         ...(input.observedUsage ? { observedUsage: input.observedUsage } : {}),
       },
     }),
@@ -482,7 +515,7 @@ export async function rejectOperatorWork(input: OperatorRejectInput) {
   const { workId } = single(events);
   const board = projectBoard(events);
   if (board.violations.length || !board.contract) throw new OperatorError("invalid Work history");
-  if (["accepted", "rejected", "cancelled"].includes(board.state)) throw new OperatorError("Work is already closed");
+  if (isTerminalWorkState(board.state)) throw new OperatorError("Work is already closed");
   if (board.activeReview || board.activeVerification || Object.values(board.attempts).some((a) => a.state === "running" || a.state === "blocked")) {
     throw new OperatorError("close active execution and proof lifecycles before rejection");
   }
@@ -522,6 +555,17 @@ export async function closeOrphanedAttempts(input: OperatorWriteOptions & {
   const events = await input.ledger.replay(input.streamId);
   const { workId } = single(events);
   const board = projectBoard(events);
+  // Do not convert an interrupted verifier into a recovered SHIP attempt.
+  // Verification runs under its own independent actor. Synthesizing a result
+  // using the resume service's identity would forge that actor's verdict.
+  // Fail before spending another worker attempt or appending any recovery.
+  if (board.activeVerification !== null) {
+    throw new OperatorError(
+      "Cannot resume: an independent verification started but has no terminal result. " +
+      "Preserve the Ledger and recover the original verifier evidence before another attempt; " +
+      "operator resume cannot attest to a verifier result."
+    );
+  }
   const orphaned = Object.values(board.attempts).filter((attempt) => attempt.state === "running" || attempt.state === "blocked");
   if (orphaned.length === 0) return [];
   const now = input.now ?? (() => new Date().toISOString());
