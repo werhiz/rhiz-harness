@@ -94,6 +94,7 @@ test("operator CLI: a file too large for any comparison is sliced while its neig
   assert.match(a[0].prompt, /COMPARISON-COMPLETE PART REVIEW/);
   const big = plan.filter((part: { ranges: Array<{ path?: string }> }) => part.ranges.some((range) => range.path === "big.ts"));
   assert(big.length > 1 && big.every((part: { prompt: string }) => /\nPART SEMANTIC REVIEW/.test(part.prompt)));
+  assert(big.every((part: { prompt: string }) => part.prompt.includes('THIS PART JUDGES ONLY: ["big.ts"].')));
 });
 
 test("operator CLI: a sliced comparison plan that needs more calls than the bounded plan yields to it", async () => {

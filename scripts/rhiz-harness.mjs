@@ -688,7 +688,13 @@ export function reviewPartPlan(contract, diff, history, material) {
   // A plan that had to slice a file is used only when it needs no more provider
   // calls than the bounded plan below, so the declared call budget cannot grow.
   let bounded;
-  const boundedFits = () => { try { bounded = boundedPartPlan(common, material); } catch { return false; } return true; };
+  const boundedFits = () => {
+    try { bounded = boundedPartPlan(common, material); } catch (error) {
+      if (/exceeds (review size limit|bounded provider part count)/.test(String(error?.message))) return false;
+      throw error;
+    }
+    return true;
+  };
   if (comparisons && (!SLICED_COMPARISON_PLANS.has(comparisons) || !boundedFits() || comparisons.length <= bounded.length)) return comparisons;
   return bounded ?? boundedPartPlan(common, material);
 }
