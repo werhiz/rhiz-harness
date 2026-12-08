@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 import { evidenceSatisfiesRequirement, executionActorIds, projectBoard } from "../board.js";
@@ -145,6 +146,9 @@ export interface VerifyWorkRequest {
   workspace: CrewWorkspace;
   expectedSnapshot: CrewWorkspaceSnapshot;
   plan: VerificationPlan;
+  /** The caller persists the packet before the start event commits its digest. */
+  recoveryPacketDigest?: string;
+  resumeStartedEventId?: string;
 }
 
 interface PreparedVerifier {
@@ -175,7 +179,8 @@ export class VerificationEngine {
     const workspace = CrewWorkspaceSchema.parse(raw.workspace);
     const expected = CrewWorkspaceSnapshotSchema.parse(raw.expectedSnapshot);
     const plan = validateVerificationPlan(VerificationPlanSchema.parse(raw.plan), work, raw.contractRevision);
-    const boardBefore = projectBoard(await this.#ledger.replay(raw.streamId));
+    const events = await this.#ledger.replay(raw.streamId);
+    const boardBefore = projectBoard(events);
     if (!boardBefore.contract || boardBefore.workId !== work.id) throw new Error("verification stream does not contain the requested Work");
     if (!exactContract(boardBefore.contract, work)) throw new Error("verification WorkContract does not match the canonical Board contract");
     if (boardBefore.contractRevision !== raw.contractRevision) throw new Error("verification references a stale contract revision");
@@ -200,10 +205,29 @@ export class VerificationEngine {
     }
 
     const identity = artifactIdentityEvidence(target);
-    const verificationId = `verification:${this.#idFactory()}`;
-    const startedEventId = `event:verification:${this.#idFactory()}`;
+    const packet = raw.recoveryPacketDigest;
+    if (packet !== undefined && !/^sha256:[0-9a-f]{64}$/.test(packet)) throw new Error("invalid verification recovery packet digest");
+    const binding = createHash("sha256").update(JSON.stringify({
+      plan, head: target.head, digest: target.digest, scope: target.digestScope, paths: target.changedPaths,
+    })).digest("hex");
+    const recoveryEvidence: EvidenceRef[] = packet === undefined ? [] : [
+      { kind: "receipt", id: "verification-recovery:v1", digest: packet },
+      { kind: "artifact-identity", id: "verification-target-and-plan:v1", digest: binding },
+    ];
+    const active = boardBefore.activeVerification;
+    const prior = events.find(event => event.id === raw.resumeStartedEventId);
+    if (active || raw.resumeStartedEventId !== undefined) {
+      if (!active || !packet || prior?.type !== "verification.started" ||
+          prior.payload.verificationId !== active.id || prior.actor.id !== this.#verifier.id ||
+          prior.payload.contractRevision !== raw.contractRevision || boardBefore.violations.length ||
+          !recoveryEvidence.every(ref => prior.evidence.some(e => e.id === ref.id && e.kind === ref.kind && e.digest === ref.digest))) {
+        throw new Error("independent verification recovery does not match the active verifier, exact target and plan");
+      }
+    }
+    const verificationId = active?.id ?? `verification:${this.#idFactory()}`;
+    const startedEventId = prior?.id ?? `event:verification:${this.#idFactory()}`;
     const resultEventId = `event:verification:${this.#idFactory()}`;
-    const startedAt = this.#now();
+    const startedAt = prior?.occurredAt ?? this.#now();
     const append = async (eventId: string, type: HarnessEvent["type"], payload: unknown, evidence: EvidenceRef[] = []) => {
       const timestamp = this.#now();
       await this.#ledger.append(parseHarnessEvent({
@@ -220,14 +244,16 @@ export class VerificationEngine {
       }));
     };
 
-    await append(`event:artifact:${this.#idFactory()}`, "artifact.observed", {
-      artifact: { uri: target.uri, kind: "artifact" },
-      digest: target.digest,
-    }, [identity]);
-    await append(startedEventId, "verification.started", {
-      verificationId,
-      contractRevision: raw.contractRevision,
-    }, [identity]);
+    if (!prior) {
+      await append(`event:artifact:${this.#idFactory()}`, "artifact.observed", {
+        artifact: { uri: target.uri, kind: "artifact" },
+        digest: target.digest,
+      }, [identity]);
+      await append(startedEventId, "verification.started", {
+        verificationId,
+        contractRevision: raw.contractRevision,
+      }, [identity, ...recoveryEvidence]);
+    }
 
     const results: VerificationCheckResult[] = [];
     let targetDrifted = false;

@@ -54,14 +54,14 @@
       "id": "board/execution-actor-cannot-accept",
       "why": "An execution actor accepting its own Work is the self-certification the Constitution separates completion from acceptance to prevent.",
       "file": "src/board.ts",
-      "remove": "      if (executionActors.has(event.actor.id)) {\n        readiness.reasons.push(\"an execution actor cannot accept its own work\");\n        readiness.ready = false;\n      }\n",
+      "remove": "  if (executionActors.has(acceptor.id)) {\n    const reason = \"an execution actor cannot accept its own work\";\n    readiness.reasons.push(reason);\n    readiness.blockers.push({ code: \"self-acceptance\", reason });\n    readiness.ready = false;\n  }\n",
       "testFile": "dist/test/board.test.js"
     },
     {
       "id": "board/acceptance-requires-passing-verification",
       "why": "Acceptance without a qualifying verification is exactly the attempt.finished-means-accepted collapse Kernel 0.1 forbids.",
       "file": "src/board.ts",
-      "remove": "  if (contractNeedsVerification && !qualifyingVerification) {\n    reasons.push(board.integration === null\n      ? \"required passing verification for the current contract revision is missing\"\n      : \"required passing verification bound to the exact Work integration head is missing\");\n  }\n",
+      "remove": "  if (contractNeedsVerification && !qualifyingVerification) {\n    if (board.integration === null) block(\"verification-missing\", \"required passing verification for the current contract revision is missing\");\n    else block(\"integration-head-verification-missing\", \"required passing verification bound to the exact Work integration head is missing\");\n  }\n",
       "testFile": "dist/test/board.test.js"
     },
     {
@@ -348,7 +348,7 @@
       "id": "board/accepted-kinds-at-acceptance-gate",
       "why": "The acceptance reader must enforce acceptedKinds independently from the verification engine. Without this, if the engine's filter is removed, unaccepted evidence could reach acceptance.",
       "file": "src/board.ts",
-      "remove": "      const acceptable = evidence.some((item) => evidenceSatisfiesRequirement(requirement, item));\n      if (!acceptable) {\n        reasons.push(`required evidence ${requirement.id} is not satisfied by an accepted evidence kind`);\n      }\n",
+      "remove": "      const acceptable = evidence.some((item) => evidenceSatisfiesRequirement(requirement, item));\n      if (!acceptable) {\n        block(\"evidence-unsatisfied\", `required evidence ${requirement.id} is not satisfied by an accepted evidence kind`);\n      }\n",
       "testFile": "dist/test/verify.test.js"
     },
     {
@@ -740,7 +740,7 @@
       "id": "runner/failed-attempt-ends-on-receipt",
       "why": "Crew durably records a failed attempt, including a worker that changed nothing. Without this stop the runner asserted on it and died with an uncaught exception and no receipt, so the operator saw only a crash (issue #12).",
       "file": "scripts/run-repository-work.mjs",
-      "remove": "        process.exitCode = 1;\n        break repositoryRun;\n",
+      "remove": "          process.exitCode = 1;\n          break repositoryRun;\n",
       "testFile": "dist/test/repository-runner-no-candidate.test.js"
     },
     {

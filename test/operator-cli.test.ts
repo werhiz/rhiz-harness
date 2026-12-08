@@ -1,12 +1,88 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { readDurableLedgerEvents } from "../adapters/local/durable-ledger.js";
 
-import { cli, git, fixture, cliRun, json } from "./operator-cli-fixture.js";
+import { cli, git, fixture, cliRun, json, planFor } from "./operator-cli-fixture.js";
+
+test("invalid operator arguments are diagnosed before accessing the repository", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rhiz-operator-args-"));
+  try {
+    const cases = [
+      { args: ["status", "--verify", "plan.json"], message: /status does not accept --verify/ },
+      { args: ["start", "--verfy", "plan.json"], message: /start does not accept --verfy/ },
+      { args: ["route", "work:ignored"], message: /route: unexpected argument work:ignored/ },
+      { args: ["accept", "--reason", "first", "--reason", "second"], message: /accept received --reason twice/ },
+    ];
+    for (const { args, message } of cases) {
+      const result = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8" });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, message);
+      assert.doesNotMatch(result.stderr, /not a git repository/);
+    }
+    git(dir, ["init", "-q"]);
+    const legacy = spawnSync(process.execPath, [cli, "status", "-legacy"], { cwd: dir, encoding: "utf8" });
+    assert.equal(legacy.status, 1);
+    assert.match(legacy.stderr, /no Work matches -legacy/i);
+    const help = spawnSync(process.execPath, [cli, "start", "--help"], { cwd: dir, encoding: "utf8" });
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /--contract/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("operator finishes an interrupted independent verification without another worker or command", async () => {
+  const f = fixture();
+  const workId = "work:interrupted-verification";
+  const files = f.writeWork(workId, true);
+  const plan = planFor(workId);
+  // Leave the ordinary verifier running long enough to interrupt the runner at
+  // a durable event, regardless of checkout or worker startup time.
+  for (const check of plan.checks) check.config.args[1] += ";setTimeout(() => {}, 1200)";
+  writeFileSync(files.verify, JSON.stringify(plan));
+  const directory = join(f.repo, ".git", "rhiz-harness", "ledgers", "work-interrupted-verification");
+  const child = spawn(process.execPath, [cli, "start", "--contract", files.contract, "--verify", files.verify, "--repo", f.repo, "--json"], {
+    env: { ...process.env, RHIZ_CODEX_COMMAND: f.codex, TMPDIR: f.root }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", data => { stdout += data; });
+  child.stderr.on("data", data => { stderr += data; });
+  const ended = new Promise<number | null>((resolve, reject) => { child.once("close", resolve); child.once("error", reject); });
+  try {
+    const deadline = Date.now() + 45000;
+    let interrupted = false;
+    while (Date.now() < deadline && child.exitCode === null) {
+      if ((await readDurableLedgerEvents(directory)).some(event => event.type === "verification.started")) {
+        const lock = JSON.parse(readFileSync(join(directory, "events.jsonl.lock"), "utf8"));
+        process.kill(lock.pid, "SIGKILL");
+        interrupted = true;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    assert.ok(interrupted, stderr);
+    assert.equal(await ended, 0, stderr);
+    const { status, receipt } = JSON.parse(stdout);
+    assert.equal(status.state, "reviewing");
+    assert.equal(status.attempts.total, 1);
+    assert.equal(receipt.verification.status, "pass");
+    assert.equal(receipt.verification.checks.length, 2);
+    const events = await readDurableLedgerEvents(directory);
+    assert.equal(events.filter(e => e.type === "verification.started").length, 1);
+    assert.equal(events.filter(e => e.type === "verification.result").length, 1);
+    assert.equal(events.filter(e => e.type === "attempt.started").length, 1);
+    assert.equal(receipt.candidate.head, git(f.repo, ["rev-parse", receipt.candidate.rescueRef]));
+  } finally {
+    if (child.exitCode === null) child.kill();
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
 
 test("operator CLI: start, status, review, accept, and the Router learns from the accepted Work", () => {
   const f = fixture();
@@ -102,6 +178,73 @@ test("operator CLI: --help as the first argument prints usage and exits 0, as an
     const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
     assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`);
     assert.match(result.stdout, /Usage: rhiz-harness <command>/);
+  }
+});
+
+const OPERATOR_COMMANDS = ["start", "route", "status", "resume", "review", "accept", "reject", "harvest"];
+
+test("operator CLI: each command's help lists exactly the options its parser accepts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rhiz-operator-help-"));
+  try {
+    for (const command of OPERATOR_COMMANDS) {
+      const bogus = spawnSync(process.execPath, [cli, command, "--bogus-option", "x"], { cwd: dir, encoding: "utf8" });
+      assert.equal(bogus.status, 1, bogus.stderr);
+      const accepted = /Available options: (.+)$/m.exec(bogus.stderr)?.[1];
+      assert.ok(accepted, bogus.stderr);
+      const parsed = accepted.split(", ").map((item) => item.replace(/^--/, "")).sort();
+      const help = spawnSync(process.execPath, [cli, command, "--help"], { cwd: dir, encoding: "utf8" });
+      assert.equal(help.status, 0, help.stderr);
+      const listed = [...new Set([...help.stdout.matchAll(/--([a-z][a-z-]*)/g)].map((match) => match[1]))].sort();
+      assert.deepEqual(listed, parsed, `${command} --help must list every option it accepts`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("operator CLI: help names --correlation-id and --governed-convergence-envelope", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rhiz-operator-help-start-"));
+  try {
+    for (const args of [["start", "--help"], ["--help"]]) {
+      const help = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8" });
+      assert.equal(help.status, 0, help.stderr);
+      assert.match(help.stdout, /--correlation-id/, args.join(" "));
+      assert.match(help.stdout, /--governed-convergence-envelope/, args.join(" "));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("operator CLI refuses contradictory reviewer settings before opening any repository", () => {
+  const missingRepo = join(tmpdir(), `rhiz-missing-repo-${process.pid}-${Date.now()}`);
+  const commandPath = "/no/such/place/reviewer-secret-path.sh";
+  const cases = [
+    { args: ["review", "--reviewer", "claude", "--reviewer-command", commandPath] },
+    { args: ["review", "--reviewer", "command"] },
+  ];
+  for (const { args } of cases) {
+    const result = spawnSync(process.execPath, [cli, ...args, "--repo", missingRepo], { encoding: "utf8" });
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes("--reviewer"), result.stderr);
+    assert.ok(result.stderr.includes("--reviewer-command"), result.stderr);
+    assert.doesNotMatch(result.stderr, /reviewer-secret-path/, "the supplied command path must not be echoed");
+    assert.doesNotMatch(result.stderr, /not a git repository|ENOENT/, "the repository must not be opened");
+  }
+});
+
+test("operator CLI refuses a missing required option before opening any repository", () => {
+  const missingRepo = join(tmpdir(), `rhiz-missing-repo-${process.pid}-${Date.now()}`);
+  const cases = [
+    { args: ["start", "--verify", "plan.json"], message: /start needs --contract/ },
+    { args: ["accept"], message: /accept needs --reason/ },
+    { args: ["harvest"], message: /harvest needs an exact Work id/ },
+  ];
+  for (const { args, message } of cases) {
+    const result = spawnSync(process.execPath, [cli, ...args, "--repo", missingRepo], { encoding: "utf8" });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
+    assert.doesNotMatch(result.stderr, /not a git repository|ENOENT/, "the repository must not be opened");
   }
 });
 

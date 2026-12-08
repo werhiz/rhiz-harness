@@ -253,6 +253,22 @@ test("the digest reports interventions per accepted outcome", async () => {
   assert.equal(digest.interventionsPerAcceptedOutcome, 0);
 });
 
+test("portfolio cost coverage distinguishes missing, zero and positive reports", () => {
+  const missing = summarizeOperatorWork(successfulExecution());
+  const withCost = (cost: number) => ({
+    ...missing, metrics: { ...missing.metrics, observedCostUsd: cost, observedCostReports: 1 },
+  });
+  for (const statuses of [[], [missing]]) {
+    const digest = summarizeOperatorWorks(statuses);
+    assert.equal(digest.observedCostUsd, null);
+    assert.equal(digest.worksWithObservedCost, 0);
+  }
+  const mixed = summarizeOperatorWorks([withCost(0), missing, withCost(1.25)]);
+  assert.equal(mixed.observedCostUsd, 1.25);
+  assert.equal(mixed.worksWithObservedCost, 2);
+  assert.equal(mixed.works, 3);
+});
+
 test("RouterBridge credits accepted outcomes from prior Work when given an evidence source", async () => {
   const prior = [...verifiedWork(), event("work.accepted", { reason: "Independently verified", contractRevision: 1 })];
   const registry = new InMemoryRouterWorkerRegistry();
