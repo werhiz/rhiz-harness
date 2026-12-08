@@ -173,6 +173,35 @@ require semantic inspection and refusal where necessary. An oversized interval
 does not enlarge the ceiling or acquire a passing verdict. Actual part and final
 judgments remain mandatory.
 
+Native Claude reviews of three conflicted production merges (fc581c8917,
+8620cf034a, 28cf623999), with parts of 130 to 199 KB, each refused a recorded
+resolution that had in fact dropped one side's behaviour. The 8620cf034a defect
+was repaired by a later commit on the branch. Two presentation gaps surfaced
+along the way. First, a part saw the whole integration patch and judged files
+whose sources sat in other parts. Every part now names the paths it alone
+judges and states that the other files belong to other parts and to the final
+review. Missing bytes for those named paths remain grounds for refusal. Second,
+one oversized dependency group discarded comparison-complete planning for the
+whole proposal. Planning now falls back per group. An oversized group is placed
+one complete file comparison at a time, and only a single comparison that cannot
+fit alone is cut into bounded slices. Consecutive slices share parts. A plan that
+slices anything is used only when it needs no more provider calls than the
+bounded byte-range plan; otherwise the bounded plan is used, so a declared call
+budget cannot be exceeded by this change. Neither change raises the ceiling or
+turns a refusal into a pass.
+
+The positive control is merge 177a5cfdc0, whose recorded resolution of
+`scripts/verify-steps/inputs.json` and `scripts/verify_customer_site_delivery.mts`
+kept both sides. Under the same contract, native Claude Opus passed both parts
+(176,149 and 169,698 bytes) and the final review, with no findings, in 81 seconds.
+Its comparison-complete representation fit one input, which is not multipart, so
+its material was planned as bounded byte ranges. A comparison-complete part has
+passed natively (28cf623999 part 0, 199,283 bytes), but no comparison-complete
+plan has yet passed every part and the final review in one run. That gap fails
+closed: such a plan can only refuse or pass on real evidence. These runs are production-sized
+actual-provider evidence for the size capability. They do not replace exact
+candidate review or hosted proof for installation.
+
 
 Independent review of the first multipart draft found that local part logs alone
 could not reconstruct the final semantic input after a fresh fetch. It also

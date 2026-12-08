@@ -68,7 +68,8 @@ test("operator CLI: production-sized multipart review covers exact UTF-8 bytes a
 
     const reconstructed: Record<string, Buffer[]> = {};
     for (const prompt of prompts.slice(0, -1)) {
-      const ranges = JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1));
+      // Comparison parts nest each unit evidence one level deeper than sliced parts.
+      const ranges = JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1)).flat(2);
       for (const range of ranges) {
         (reconstructed[range.label] ??= []).push(Buffer.from(range.content));
       }

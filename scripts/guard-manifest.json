@@ -828,6 +828,34 @@
       "testFile": "dist/test/operator-review-coverage.test.js"
     },
     {
+      "id": "operator/review-parts-name-what-they-judge",
+      "why": "A part sees the whole integration patch; without naming the files it alone judges, a native reviewer refuses for sources that live in other parts. Removing the statement from comparison-complete parts must fail.",
+      "file": "scripts/rhiz-harness.mjs",
+      "remove": " + partResponsibility(pending.flatMap((group) => group.flatMap((unit) => unit.ranges)))",
+      "testFile": "dist/test/operator-review-coverage.test.js"
+    },
+    {
+      "id": "operator/review-byte-range-parts-name-what-they-judge",
+      "why": "Bounded byte-range parts also see the whole integration patch; removing the statement of the files they alone judge must fail.",
+      "file": "scripts/rhiz-harness.mjs",
+      "remove": "${partResponsibility(ranges)}",
+      "testFile": "dist/test/operator-review-coverage.test.js"
+    },
+    {
+      "id": "operator/review-sliced-plan-cannot-raise-call-count",
+      "why": "A comparison plan that had to slice a file must yield to the bounded byte-range plan when it needs more provider calls, so the declared call budget cannot grow; removing the mark must fail.",
+      "file": "scripts/rhiz-harness.mjs",
+      "remove": "  if (slicedAny) SLICED_COMPARISON_PLANS.add(plan);\n",
+      "testFile": "dist/test/operator-review-coverage.test.js"
+    },
+    {
+      "id": "operator/review-parts-oversize-group-falls-back-per-file",
+      "why": "One oversize dependency group must not turn its files into byte slices when each complete file comparison fits alone; removing the per-file placement must fail.",
+      "file": "scripts/rhiz-harness.mjs",
+      "remove": "      if (Buffer.byteLength(render([[unit]])) <= MAX_REVIEW_DIFF_BYTES) { place([unit]); continue; }\n",
+      "testFile": "dist/test/operator-review-coverage.test.js"
+    },
+    {
       "id": "operator/review-parts-all-semantic-results-pass",
       "why": "One shared semantic admission predicate requires every live and retained part/final reviewer decision to pass; missing/malformed statuses refuse, and deleting the predicate must fail actual admission controls.",
       "file": "scripts/rhiz-harness.mjs",
@@ -950,7 +978,7 @@
       "id": "operator/review-comparison-keeps-source-legs",
       "why": "A large three-way file must be compared with all its source legs in one bounded semantic input when its complete lossless representation fits.",
       "file": "scripts/rhiz-harness.mjs",
-      "remove": "  if (comparisons) return comparisons;\n",
+      "remove": "  if (comparisons && (!SLICED_COMPARISON_PLANS.has(comparisons) || !boundedFits() || comparisons.length <= bounded.length)) return comparisons;\n",
       "testFile": "dist/test/operator-review-coverage.test.js"
     },
     {
