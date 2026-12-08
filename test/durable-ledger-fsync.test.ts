@@ -437,11 +437,57 @@ test("a later failed append cannot poison a snapshot while it is publishing", as
   });
 });
 
+test("kernel writer lease refuses a contender without ownership metadata", { timeout: 30000 }, async () => {
+  await disposable(async (root) => {
+    const directory = join(root, "kernel-lease-only");
+    const lock = join(directory, "events.jsonl.lock");
+    await fs.mkdir(directory);
+    // Hold only the native lease in another process. The JSON owner marker
+    // must not be able to mask a missing kernel guard in the negative control.
+    const native = import.meta.resolve("fs-native-extensions");
+    const owner = `import { open } from "node:fs/promises";
+import { tryLock } from ${JSON.stringify(native)};
+const lease = await open(process.argv[1], "a+");
+if (!tryLock(lease.fd)) throw new Error("fixture could not acquire writer lease");
+process.stdin.once("end", async () => { await lease.close(); });
+process.stdout.write("READY\\n");
+process.stdin.resume();`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", owner, `${lock}.lease`], {
+      cwd: root, stdio: ["pipe", "pipe", "pipe"],
+    });
+    let errors = "";
+    child.stderr.on("data", (chunk: Buffer) => { errors += chunk.toString(); });
+    const exited = new Promise<void>((resolve) => { child.once("close", () => resolve()); });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let output = "";
+        child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); if (output.includes("READY\n")) resolve(); });
+        child.once("error", reject);
+        child.once("close", () => reject(new Error(`lease owner exited before readiness: ${errors}`)));
+      });
+      await assert.rejects(readFile(lock), { code: "ENOENT" });
+      await assert.rejects(async () => {
+        const unexpected = await DurableEventLedger.open({ directory });
+        await unexpected.close();
+      }, {
+        name: "LedgerLockedError",
+        message: "ledger is already open: writer lease held",
+      });
+      await assert.rejects(readFile(lock), { code: "ENOENT" });
+      child.kill("SIGKILL");
+      await exited;
+      const recovered = await DurableEventLedger.open({ directory });
+      try { assert.equal((await recovered.integrity()).recoveredStaleLock, false); }
+      finally { await recovered.close(); }
+    } finally { child.kill("SIGKILL"); await exited; }
+  });
+});
+
 test("kernel writer custody survives contenders and releases after actual owner process death", { timeout: 15000 }, async () => {
   await disposable(async (root) => {
     const directory = join(root, "process-owner");
     const module = new URL("../adapters/local/durable-ledger.js", import.meta.url).href;
-    const child = spawn(process.execPath, ["--input-type=module", "-e", `import { DurableEventLedger } from ${JSON.stringify(module)}; await DurableEventLedger.open({directory:process.argv[1]}); process.stdout.write('READY\\n'); process.stdin.resume();`, directory], { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `import { DurableEventLedger } from ${JSON.stringify(module)}; const ledger = await DurableEventLedger.open({directory:process.argv[1]}); process.stdin.once("end", async () => { await ledger.close(); }); process.stdout.write('READY\\n'); process.stdin.resume();`, directory], { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
     let errors = "";
     child.stderr.on("data", (chunk: Buffer) => { errors += chunk.toString(); });
     const exited = new Promise<void>((resolve) => { child.once("exit", () => resolve()); });
