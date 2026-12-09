@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { InMemoryEventLedger } from "../src/ledger.js";
+import { acceptanceReadiness, projectBoard } from "../src/board.js";
 import { closeOrphanedAttempts, summarizeOperatorWork } from "../src/operator.js";
 import type { HarnessEvent } from "../src/schemas.js";
 import {
   event,
+  passingVerification,
   passingVerificationSequence,
   successfulExecution,
   verifier,
@@ -99,17 +101,108 @@ test("verified Work may be reviewed even after its execution budget is spent", (
   assert.equal(status.nextAction, "review");
 });
 
-test("interrupted verification refuses recovery before any Ledger writes or another worker attempt", async () => {
+const resumeService = { id: "service:operator-resume", kind: "service" } as const;
+
+test("a process killed during verification is closed by an abandonment, never a forged verdict", async () => {
   const ledger = new InMemoryEventLedger();
-  const original=[...successfulExecution(reviewedContract()),verificationStart()];
+  const original = [...successfulExecution(reviewedContract()), verificationStart()];
   for (const item of original) await ledger.append(item);
-  await assert.rejects(
-    closeOrphanedAttempts({ledger,streamId:"stream:work:1"}),
-    /independent verification started but has no terminal result/
-  );
-  assert.deepEqual(await ledger.replay("stream:work:1"),original);
-  const status=summarizeOperatorWork(await ledger.replay("stream:work:1"));
-  assert.equal(status.readiness.ready,false);
+  assert.deepEqual(await closeOrphanedAttempts({ ledger, streamId: "stream:work:1" }), []);
+
+  const after = await ledger.replay("stream:work:1");
+  assert.deepEqual(after.slice(0, original.length), original);
+  assert.equal(after.length, original.length + 1);
+  const abandoned = after.at(-1)!;
+  assert.equal(abandoned.type, "verification.abandoned");
+  assert.equal(abandoned.actor.id, resumeService.id);
+  assert.equal(after.filter((item) => item.type === "verification.result").length, 0);
+
+  const board = projectBoard(after);
+  assert.equal(board.violations.length, 0);
+  assert.equal(board.activeVerification, null);
+  assert.equal(board.verifications.length, 0);
+  assert.equal(board.abandonedVerifications.length, 1);
+  assert.equal(board.abandonedVerifications[0]?.verificationId, "verification:1");
+  const status = summarizeOperatorWork(after);
+  assert.equal(status.verification.count, 0);
+  assert.equal(status.verification.latest, null);
+  assert.equal(status.readiness.ready, false);
+
+  // A fresh independent verification can start, complete, and then Work is acceptable.
+  const fresh = passingVerificationSequence(verifier, 1, "verification:2");
+  const verified = [...after, ...fresh];
+  const verifiedBoard = projectBoard(verified);
+  assert.equal(verifiedBoard.violations.length, 0);
+  assert.equal(verifiedBoard.verifications.length, 1);
+  assert.equal(acceptanceReadiness(verifiedBoard).ready, !reviewedContract().verificationPolicy.reviewRequired);
+});
+
+test("an abandoned verification never counts toward acceptance", async () => {
+  const base = [...successfulExecution(work()), verificationStart()];
+  const ledger = new InMemoryEventLedger();
+  for (const item of base) await ledger.append(item);
+  await closeOrphanedAttempts({ ledger, streamId: "stream:work:1" });
+  const board = projectBoard([
+    ...(await ledger.replay("stream:work:1")),
+    event("work.accepted", { reason: "Premature after abandonment", contractRevision: 1 }),
+  ]);
+  assert.notEqual(board.state, "accepted");
+  assert.equal(board.violations.at(-1)?.code, "acceptance-preconditions-not-met");
+
+  const fresh = projectBoard([
+    ...(await ledger.replay("stream:work:1")),
+    ...passingVerificationSequence(verifier, 1, "verification:2"),
+    event("work.accepted", { reason: "Fresh verification passed", contractRevision: 1 }),
+  ]);
+  assert.equal(fresh.state, "accepted");
+  assert.equal(fresh.violations.length, 0);
+});
+
+test("a late result from the abandoned verifier is a violation", async () => {
+  const ledger = new InMemoryEventLedger();
+  for (const item of [...successfulExecution(work()), verificationStart()]) await ledger.append(item);
+  await closeOrphanedAttempts({ ledger, streamId: "stream:work:1" });
+  const board = projectBoard([...(await ledger.replay("stream:work:1")), passingVerification()]);
+  assert.equal(board.violations.at(-1)?.code, "verification-not-active");
+  assert.equal(board.verifications.length, 0);
+});
+
+test("abandonment must match the active verification id and revision", () => {
+  const base = [...successfulExecution(work()), verificationStart()];
+  const wrongId = projectBoard([
+    ...base,
+    event("verification.abandoned", { verificationId: "verification:other", contractRevision: 1, reason: "x" }, { actor: resumeService }),
+  ]);
+  assert.equal(wrongId.violations.at(-1)?.code, "verification-not-active");
+  assert.notEqual(wrongId.activeVerification, null);
+  const wrongRevision = projectBoard([
+    ...base,
+    event("verification.abandoned", { verificationId: "verification:1", contractRevision: 2, reason: "x" }, { actor: resumeService }),
+  ]);
+  assert.equal(wrongRevision.violations.at(-1)?.code, "verification-not-active");
+  assert.notEqual(wrongRevision.activeVerification, null);
+  const noActive = projectBoard([
+    ...successfulExecution(work()),
+    event("verification.abandoned", { verificationId: "verification:1", contractRevision: 1, reason: "x" }, { actor: resumeService }),
+  ]);
+  assert.equal(noActive.violations.at(-1)?.code, "verification-not-active");
+  const byVerifier = projectBoard([
+    ...base,
+    event("verification.abandoned", { verificationId: "verification:1", contractRevision: 1, reason: "x" }, { actor: verifier }),
+  ]);
+  assert.equal(byVerifier.violations.at(-1)?.code, "verification-not-active");
+});
+
+test("a verification its verifier can recover is not abandoned unless the caller says so", async () => {
+  const ledger = new InMemoryEventLedger();
+  const started = event("verification.started", { verificationId: "verification:1", contractRevision: 1 }, {
+    actor: verifier,
+    evidence: [{ kind: "receipt", id: "verification-recovery:v1", digest: `sha256:${"a".repeat(64)}` }],
+  });
+  for (const item of [...successfulExecution(work()), started]) await ledger.append(item);
+  await assert.rejects(closeOrphanedAttempts({ ledger, streamId: "stream:work:1" }), /recoverable by its original verifier/);
+  await closeOrphanedAttempts({ ledger, streamId: "stream:work:1", abandonRecoverableVerification: true });
+  assert.equal(projectBoard(await ledger.replay("stream:work:1")).activeVerification, null);
 });
 
 test("a terminal verifier refusal may still resume without manufacturing a second result",async()=>{

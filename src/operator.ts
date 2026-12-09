@@ -549,34 +549,58 @@ export async function rejectOperatorWork(input: OperatorRejectInput) {
  *
  * Process death is an Observation, not an outcome, so the orphan is closed as
  * a recoverable failure by a service actor, which keeps the budget honest and
- * lets the next attempt continue the same Work. Nothing else is touched.
+ * lets the next attempt continue the same Work. A verification orphaned the
+ * same way is closed by a `verification.abandoned` Observation, never by a
+ * synthesized verdict, so it can neither pass nor fail the Work.
  */
 export async function closeOrphanedAttempts(input: OperatorWriteOptions & {
   ledger: EventLedger;
   streamId: string;
   actor?: ActorRef;
   reason?: string;
+  /** Abandon a verification its original verifier could still resume. */
+  abandonRecoverableVerification?: boolean;
 }): Promise<readonly string[]> {
   const events = await input.ledger.replay(input.streamId);
   const { workId } = single(events);
   const board = projectBoard(events);
-  // Do not convert an interrupted verifier into a recovered SHIP attempt.
-  // Verification runs under its own independent actor. Synthesizing a result
-  // using the resume service's identity would forge that actor's verdict.
-  // Fail before spending another worker attempt or appending any recovery.
-  if (board.activeVerification !== null) {
-    throw new OperatorError(
-      "Cannot resume: an independent verification started but has no terminal result. " +
-      "Preserve the Ledger and recover the original verifier evidence before another attempt; " +
-      "operator resume cannot attest to a verifier result."
-    );
-  }
-  const orphaned = Object.values(board.attempts).filter((attempt) => attempt.state === "running" || attempt.state === "blocked");
-  if (orphaned.length === 0) return [];
+  // An interrupted verifier is never given a synthesized verdict: the resume
+  // service cannot write verification.result under the verifier's identity.
+  // It records process death as a typed Observation that clears the active
+  // verification without counting as one, so acceptance still requires a fresh,
+  // complete independent verification.
   const now = input.now ?? (() => new Date().toISOString());
   const idFactory = input.idFactory ?? (() => globalThis.crypto.randomUUID());
   const actor = ActorRefSchema.parse(input.actor ?? { id: "service:operator-resume", kind: "service" });
-  const candidates = orphaned.map((attempt) => {
+  const reason = (input.reason ?? "operator resume: the verification's process ended without a result").slice(0, 2000);
+  const candidates: HarnessEvent[] = [];
+  const active = board.activeVerification;
+  if (active !== null) {
+    const started = events.find((item) => item.type === "verification.started" && item.payload.verificationId === active.id);
+    const recoverable = started?.evidence.some((ref) => ref.kind === "receipt" && ref.id === "verification-recovery:v1") ?? false;
+    if (recoverable && input.abandonRecoverableVerification !== true) {
+      throw new OperatorError(
+        "Cannot resume: an independent verification is recoverable by its original verifier. " +
+        "Resume that verification, or pass abandonRecoverableVerification to record its abandonment.",
+      );
+    }
+    const timestamp = now();
+    candidates.push(parseHarnessEvent({
+      id: `event:resume:${idFactory()}`,
+      type: "verification.abandoned",
+      schemaVersion: 1,
+      streamId: input.streamId,
+      workId,
+      actor,
+      occurredAt: timestamp,
+      recordedAt: timestamp,
+      evidence: [],
+      payload: { verificationId: active.id, contractRevision: active.contractRevision, reason },
+    }));
+  }
+  const orphaned = Object.values(board.attempts).filter((attempt) => attempt.state === "running" || attempt.state === "blocked");
+  if (orphaned.length === 0 && candidates.length === 0) return [];
+  candidates.push(...orphaned.map((attempt) => {
     const timestamp = now();
     return parseHarnessEvent({
       id: `event:resume:${idFactory()}`,
@@ -595,7 +619,7 @@ export async function closeOrphanedAttempts(input: OperatorWriteOptions & {
         recoverable: true,
       },
     });
-  });
+  }));
   await appendAdmitted(input.ledger, events, candidates);
   return orphaned.map((attempt) => attempt.id);
 }
