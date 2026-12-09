@@ -600,6 +600,16 @@ const ArtifactPayloadSchema = z.object({ artifact: ResourceRefSchema, digest: no
 const DecisionRequestedPayloadSchema = z.object({ decisionId: id, question: nonEmpty.max(2000), choices: z.array(nonEmpty.max(1000)).default([]) }).strict();
 const DecisionResolvedPayloadSchema = z.object({ decisionId: id, resolution: nonEmpty.max(2000) }).strict();
 const VerificationStartedPayloadSchema = z.object({ verificationId: id, contractRevision: z.number().int().positive() }).strict();
+/**
+ * Process death is an Observation, not an outcome. This closes a verification
+ * whose verifier never wrote a result, without being one: it is not a pass, a
+ * fail, or a criterion result, and acceptance still needs a fresh verification.
+ */
+const VerificationAbandonedPayloadSchema = z.object({
+  verificationId: id,
+  contractRevision: z.number().int().positive(),
+  reason: nonEmpty.max(2000),
+}).strict();
 export const FalsifiabilityReportSchema = z.object({
   /** Required criteria proven by a check with a satisfied negative control. */
   provenCriteria: z.array(id).default([]),
@@ -932,6 +942,7 @@ const HarnessEventUnionSchema = z.discriminatedUnion("type", [
   event("decision.resolved", DecisionResolvedPayloadSchema),
   event("verification.started", VerificationStartedPayloadSchema),
   event("verification.result", VerificationResultPayloadSchema),
+  event("verification.abandoned", VerificationAbandonedPayloadSchema),
   event("review.started", ReviewStartedPayloadSchema),
   event("review.finding", ReviewFindingPayloadSchema),
   event("review.result", ReviewResultPayloadSchema),

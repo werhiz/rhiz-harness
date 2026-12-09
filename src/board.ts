@@ -154,6 +154,14 @@ export interface ReviewProjection {
   status: "pass" | "fail";
 }
 
+export interface AbandonedVerificationProjection {
+  eventId: string;
+  verificationId: string;
+  contractRevision: number;
+  actor: ActorRef;
+  reason: string;
+}
+
 export interface ActiveCheckProjection {
   id: string;
   contractRevision: number;
@@ -258,6 +266,8 @@ export interface BoardProjection {
   activeVerification: ActiveCheckProjection | null;
   activeReview: ActiveCheckProjection | null;
   verifications: VerificationProjection[];
+  /** Verifications closed by process death. Reconstruction only; never proof. */
+  abandonedVerifications: AbandonedVerificationProjection[];
   reviews: ReviewProjection[];
   acceptedBy: ActorRef | null;
   parkedReason: string | null;
@@ -282,6 +292,7 @@ export function emptyBoard(): BoardProjection {
     activeVerification: null,
     activeReview: null,
     verifications: [],
+    abandonedVerifications: [],
     reviews: [],
     acceptedBy: null,
     parkedReason: null,
@@ -1160,7 +1171,28 @@ export function projectEvent(input: BoardProjection, event: HarnessEvent): Board
       };
       break;
     }
+    case "verification.abandoned": {
+      const active = board.activeVerification;
+      if (event.actor.kind !== "service") {
+        return violation(board, event, "verification-not-active", "only a service actor may record process death of a verification");
+      }
+      if (!active || active.id !== event.payload.verificationId || active.contractRevision !== event.payload.contractRevision) {
+        return violation(board, event, "verification-not-active", `abandonment of ${event.payload.verificationId} does not match the active verification lifecycle`);
+      }
+      board = {
+        ...board,
+        activeVerification: null,
+        abandonedVerifications: [
+          ...board.abandonedVerifications,
+          { eventId: event.id, verificationId: active.id, contractRevision: active.contractRevision, actor: event.actor, reason: event.payload.reason },
+        ],
+      };
+      break;
+    }
     case "verification.result": {
+      if (board.abandonedVerifications.some((item) => item.verificationId === event.payload.verificationId)) {
+        return violation(board, event, "verification-not-active", `verification ${event.payload.verificationId} was abandoned; a late result cannot be admitted`);
+      }
       if (event.payload.contractRevision !== board.contractRevision) {
         return violation(board, event, "revision-mismatch", "verification result references a stale contract revision");
       }
