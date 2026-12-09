@@ -23,9 +23,12 @@ test("the packed package's installed CLI executes directly", (t) => {
   // An empty-cache consumer must receive the actual locked runtime closure,
   // including the local adapter's native binding and its resolver packages.
   const lock = JSON.parse(readFileSync(resolve(ROOT, "package-lock.json"), "utf8")) as {
-    packages: Record<string, { dev?: boolean; version?: string }>;
+    packages: Record<string, { dev?: boolean; version?: string; link?: boolean; resolved?: string }>;
   };
-  const runtime = Object.entries(lock.packages).filter(([name, entry]) => name.startsWith("node_modules/") && !entry.dev);
+  // npm records the dev flag of a `file:` link on its target, not on the link.
+  const isDev = (entry: { dev?: boolean; link?: boolean; resolved?: string }) =>
+    Boolean(entry.dev || (entry.link && entry.resolved && lock.packages[entry.resolved]?.dev));
+  const runtime = Object.entries(lock.packages).filter(([name, entry]) => name.startsWith("node_modules/") && !isDev(entry));
   assert.ok(runtime.length > 0, "the runtime dependency closure must not be empty");
   for (const [name, entry] of runtime) {
     const installed = JSON.parse(readFileSync(resolve(ROOT, name, "package.json"), "utf8")) as { version: string };
