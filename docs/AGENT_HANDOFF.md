@@ -55,6 +55,41 @@ Use the canonical operator and Integration Controller for execution and
 delivery; see [Getting Started](GETTING_STARTED.md) and
 [Integration Controller](INTEGRATION_CONTROLLER.md).
 
+## Activity across workers
+
+From a built Harness checkout, run this on the host that owns the Work.
+
+~~~sh
+node scripts/agent-handoff.mjs --repo /path/to/target-repo --activity
+node scripts/agent-handoff.mjs --repo /path/to/target-repo --activity --work work:example
+~~~
+
+The opt-in JSON report (`rhiz/agent-activity/v1`) separates three signals.
+
+- **Assignment and observation.** Each Attempt names its Task, worker, contract
+  revision, lease state and last recorded activity from that owner. A transfer
+  clears the previous observation. A late heartbeat cannot reopen a blocked
+  or completed Attempt. An unexpired lease alone proves no process is running.
+- **Work milestones.** The last recorded lifecycle, decision, artifact or
+  integration milestone excludes heartbeats. Times are Ledger recording times.
+  Age is measured at report generation. A future timestamp has null age.
+- **Independent evidence.** Pending checks include the actor and start event.
+  Latest results apply to the current revision. Counts include historical
+  results. Blocker codes come from Board acceptance readiness. For details
+  read the existing local `--work` view without `--activity`.
+
+All linked worktrees share the same repository Ledger. Separate clones and
+remote providers each need their own authorized read. For a cross-host handoff,
+read one report per host over an approved private channel. Keep each source
+and `observedAt` with its report. Never combine duplicate Work IDs by picking
+the newest timestamp. Use the original host to resolve conflicting snapshots.
+
+`complete` refers only to discovered local Ledgers. `no-local-records` means
+there is no evidence here. Unregistered tasks, unsynced devices and live
+provider sessions remain unknown. The command neither signs in nor sends
+anything. Reports omit objectives, raw activity details, prompts and failure
+text. IDs and observation source strings remain sensitive, untrusted data.
+
 ## Evidence and promotion
 
 - Regression fixtures: a recorded active lease, read-only replay, exact Work

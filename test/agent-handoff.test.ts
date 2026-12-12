@@ -129,3 +129,103 @@ test("inherited Git selectors cannot hide changes in the requested repository", 
     rmSync(target.root, { recursive: true, force: true });
   }
 });
+
+test("activity separates observation, last milestone, independent checks and missing coverage", async () => {
+  const f = fixture();
+  try {
+    const empty = f.invoke("--activity");
+    assert.equal(empty.code, 0);
+    assert.equal(empty.data.coverage, "no-local-records");
+    assert.equal(empty.data.liveSessions, "unknown");
+    const events = successfulExecution().slice(0, 5);
+    await f.append("one", events);
+    const baseline = f.invoke();
+    const observed = f.invoke("--activity", "--expect-snapshot", baseline.data.snapshot);
+    assert.equal(observed.code, 0);
+    assert.equal(observed.data.snapshot, baseline.data.snapshot);
+    assert.equal(observed.data.coverage, "local-ledgers-only");
+    const item = observed.data.works[0];
+    assert.equal(item.lastMilestone.type, "attempt.started");
+    assert.equal(item.lastMilestone.eventId, events[3]!.id);
+    assert.equal(item.attempts[0].activity.state, "working");
+    assert.equal(item.attempts[0].activity.recordedAt, events[4]!.recordedAt);
+    assert.equal(item.attempts[0].activity.provider, "agent:worker");
+    assert.equal(item.attempts[0].lease, "unexpired");
+    assert.ok(item.blockers.includes("verification-missing"));
+    assert.equal(JSON.stringify(observed.data).includes("worker edited"), false);
+    assert.equal(JSON.stringify(observed.data).includes(work().objective), false);
+    assert.equal(f.invoke().data.snapshot, baseline.data.snapshot);
+    assert.equal(spawnSync(process.execPath, [cli, "--repo", f.root, "--activity", "--activity"]).status, 1);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("a transferred or blocked Attempt cannot look healthy from another worker's heartbeat", async () => {
+  const f = fixture();
+  try {
+    const refs = { taskId: "task:1", attemptId: "attempt:1" };
+    const other = { id: "agent:next", kind: "agent" as const };
+    await f.append("one", [
+      ...successfulExecution().slice(0, 5),
+      event("attempt.lease-transferred", {
+        fromLeaseId: "lease:1", worker: other, reason: "handoff",
+        lease: { id: "lease:2", workspaceId: "workspace:2", resourceClaims: [{ kind: "path", resource: "src" }],
+          acquiredAt: "2026-08-20T04:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z" },
+      }, refs),
+      event("attempt.blocked", {reason: "sensitive blocker"}, { ...refs, actor: other }),
+      event("attempt.activity-observed", {state: "working", detail: "late", source: "new", authority: "observation"}, { ...refs, actor: other }),
+    ]);
+    const result = f.invoke("--activity");
+    assert.equal(result.code, 0);
+    const row = result.data.works[0];
+    assert.equal(row.attempts[0].workerId, other.id);
+    assert.equal(row.attempts[0].state, "blocked");
+    assert.equal(row.attempts[0].activity, null);
+    assert.equal(row.lastMilestone.type, "attempt.blocked");
+    assert.equal(JSON.stringify(row).includes("sensitive blocker"), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("activity reports incomplete data and a pending verifier without asserting process liveness", async () => {
+  const f = fixture();
+  try {
+    await f.append("one", [...successfulExecution(),
+      event("verification.started", { verificationId: "verification:1", contractRevision: 1 },
+        {actor: { id: "agent:verifier", kind: "verifier" }}),
+    ]);
+    await f.append("bad", [created("work:2")]);
+    writeFileSync(join(f.directory("bad"), "events.jsonl"), "invalid committed record\n");
+    const result = f.invoke("--activity");
+    assert.equal(result.code, 2);
+    assert.equal(result.data.coverage, "incomplete");
+    const current = result.data.works[0];
+    assert.equal(current.verification.active.actorId, "agent:verifier");
+    assert.equal(current.verification.latest, null);
+    assert.equal(current.attempts[0].state, "finished");
+    assert.equal(current.lastMilestone.type, "verification.started");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("independent worker timestamps remain separate even when one worker clock is ahead", async () => {
+  const f = fixture();
+  try {
+    const events = successfulExecution().slice(0, 5);
+    await f.append("one", events);
+    const second = events.map(e => ({
+      ...e, workId: "work:2", streamId: "stream:work:2",
+      ...(e.type === "work.created" ? {payload: {contract: work({ id: "work:2" }), revision: 1}} : {}),
+      ...(e.type === "attempt.activity-observed" ? {
+        recordedAt: "2099-01-01T00:00:00.000Z",
+        payload: {...e.payload, state: "waiting", source: "worker:second"},
+      } : {}),
+    } as HarnessEvent));
+    await f.append("two", second);
+    const {data,code} = f.invoke("--activity");
+    assert.equal(code, 0);
+    const [one,two] = data.works;
+    assert.equal(one.attempts[0].activity.state, "working");
+    assert.equal(two.attempts[0].activity.state, "waiting");
+    assert.equal(two.attempts[0].activity.ageSeconds, null);
+    assert.equal(two.lastMilestone.type, "attempt.started");
+    assert.equal(f.invoke("--work", "work:2", "--activity").data.works.length, 1);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

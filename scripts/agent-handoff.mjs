@@ -5,19 +5,24 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { readRepositoryWorkLedgers } from "../dist/adapters/local/work-ledgers.js";
-import { projectBoard } from "../dist/src/board.js";
+import { acceptanceReadiness, projectBoard } from "../dist/src/board.js";
 import { summarizeOperatorWork } from "../dist/src/operator.js";
 import { streamIdForWork } from "../dist/src/refiner.js";
 
-const usage = "Usage: node scripts/agent-handoff.mjs --repo <path> [--work <exact-id> | --affected-by <exact-id>] [--expect-snapshot <sha256>]";
+const usage = "Usage: node scripts/agent-handoff.mjs --repo <path> [--activity] [--work <exact-id> | --affected-by <exact-id>] [--expect-snapshot <sha256>]";
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 function options(argv) {
   const result = {};
   const names = new Set(["--repo", "--work", "--affected-by", "--expect-snapshot"]);
-  for (let i = 0; i < argv.length; i += 2) {
-    const name = argv[i], value = argv[i + 1];
+  for (let i = 0; i < argv.length;) {
+    const name = argv[i++];
+    if (name === "--activity" && !result[name]) {
+      result[name] = true;
+      continue;
+    }
+    const value = argv[i++];
     if (!names.has(name) || !value || value.startsWith("--") || Object.hasOwn(result, name)) {
       throw new Error("invalid or repeated option: " + name + "\n" + usage);
     }
@@ -145,6 +150,57 @@ function affectedBy(root, records) {
   return affected;
 }
 
+// Project only durable facts from this repository. A recent observation can
+// describe an idle worker. It cannot advance Work or prove a process is alive.
+const milestones = new Set([
+  "work.created", "work.amended", "work.parked", "work.released", "work.accepted", "work.rejected", "work.cancelled",
+  "task.created", "task.assigned", "attempt.started", "attempt.lease-transferred", "attempt.blocked", "attempt.failed",
+  "attempt.finished", "decision.requested", "decision.resolved", "verification.started", "verification.result",
+  "review.started", "review.finding", "review.result", "artifact.changed", "integration.checkpoint-recorded",
+  "integration.candidate-queued", "integration.task-reconciled", "integration.head-advanced", "integration.failed",
+  "integration.merge-updated",
+]);
+
+function activity({ board, status, events }, now) {
+  const stamp = event => {
+    const age = now - Date.parse(event.recordedAt);
+    return { eventId: event.id, recordedAt: event.recordedAt,
+      ageSeconds: age < 0 ? null : Math.floor(age / 1000) };
+  };
+  const last = events.findLast(e => milestones.has(e.type));
+  const observations = new Map();
+  const closed = new Set();
+  for (const event of events) {
+    const id = event.attemptId;
+    if (!id) continue;
+    if (event.type === "attempt.lease-transferred") observations.delete(id);
+    if (["attempt.blocked", "attempt.finished", "attempt.failed"].includes(event.type)) closed.add(id);
+    if (event.type === "attempt.activity-observed" && !closed.has(id) &&
+        event.actor.id === board.attempts[id]?.worker.id) {
+      observations.set(id, { ...stamp(event), state: event.payload.state, provider: event.payload.source });
+    }
+  }
+  function check(summary, active, kind) {
+    const start = active && events.findLast(e => e.type === kind + ".started" && e.payload[kind + "Id"] === active.id);
+    return { ...summary, active: start ? { id: active.id, actorId: active.actor.id, ...stamp(start) } : null };
+  }
+  const readiness = acceptanceReadiness(board);
+  return {
+    workId: board.workId, contractRevision: board.contractRevision, state: board.state,
+    lastMilestone: last ? { type: last.type, ...stamp(last) } : null,
+    attempts: Object.values(board.attempts).sort((a,b) => compare(a.id,b.id)).map(a => ({
+      taskId: a.taskId, attemptId: a.id, workerId: a.worker.id, state: a.state,
+      contractRevision: a.contractRevision, activity: observations.get(a.id) ?? null,
+      lease: !a.lease ? null : Date.parse(a.lease.expiresAt) <= now ? "expired" : "unexpired",
+    })),
+    verification: check(status.verification, board.activeVerification, "verification"),
+    review: check(status.review, board.activeReview, "review"),
+    blockers: [...new Set(readiness.blockers.map(item => item.code))],
+    openDecisions: Object.keys(board.openDecisions).length,
+    nextAction: status.nextAction,
+  };
+}
+
 async function main(argv) {
   if (argv.length === 1 && argv[0] === "--help") {
     console.log(usage);
@@ -162,13 +218,19 @@ async function main(argv) {
   const workId = args["--work"], root = args["--affected-by"];
   const missing = Boolean(workId && !records.has(workId));
   const selected = workId ? (missing ? [] : [workId]) : root ? affectedBy(root, records) : ids;
+  const now = Date.now();
   const output = {
-    schema: "rhiz/agent-handoff/v1", advisoryOnly: true,
+    ...(args["--activity"] ? {
+      schema: "rhiz/agent-activity/v1", observedAt: new Date(now).toISOString(),
+      liveSessions: "unknown",
+      coverage: problems.length ? "incomplete" : ids.length ? "local-ledgers-only" : "no-local-records",
+    } : { schema: "rhiz/agent-handoff/v1" }),
+    advisoryOnly: true,
     complete: problems.length === 0, snapshot, stale, problems,
     query: workId ? { workId, found: !missing } : root ? {
       affectedBy: root, rootKnown: records.has(root), scope: "observed-local-dependents",
     } : { scope: "observed-local-work" },
-    works: selected.map(id => entry(id, records.get(id), records, ambiguous, Boolean(workId))),
+    works: selected.map(id => args["--activity"] ? activity(records.get(id), now) : entry(id, records.get(id), records, ambiguous, Boolean(workId))),
   };
   console.log(JSON.stringify(output, null, 2));
   if (problems.length) return 2;
