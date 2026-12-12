@@ -42,7 +42,7 @@ type Node = Graph["nodes"][number];
 type Action = z.infer<typeof actionSchema>;
 type Binding = z.infer<typeof bindingSchema>;
 type Receipt = z.infer<typeof receiptSchema>;
-type Selection = { kind: "reuse"; node: Node } | { kind: "slow" | "reconcile"; reason: string };
+type Selection = { kind: "reuse"; node: Node } | { kind: "slow"; reason: string } | { kind: "reconcile"; reason: string };
 
 function receipt(graph: Graph, node: Node, status: Receipt["status"]): Receipt {
   return { graph: digest(graph), node: node.id, action: digest(node.action), binding: digest(graph.binding), status };
@@ -71,6 +71,8 @@ function select(rawGraph: unknown, pinnedDigest: string, current: Binding, callb
   }
   if ([...done.values()].some(r => r.status === "fail"))
     return { kind: "slow", reason: "new failure requires a decision" };
+  if (graph.nodes.some(n => n.callback === callback && done.has(n.id)))
+    return { kind: "reconcile", reason: "native callback identity already consumed" };
   const eligible = graph.nodes.filter(n => n.callback === callback && !done.has(n.id) &&
     n.after.every(dep => done.get(dep)?.status === "pass"));
   return eligible.length === 1 && eligible[0]
@@ -109,7 +111,7 @@ function fixture() {
   return { binding, graph, pinned: digest(graph) };
 }
 
-test("decision graph survives serialization and substitutes three actual fake native callbacks", () => {
+test("decision graph survives serialization and substitutes three callbacks in a fake native host", () => {
   const { binding, graph, pinned } = fixture();
   let savedGraph = graph;
   let receipts: Receipt[] = [];
@@ -126,7 +128,7 @@ test("decision graph survives serialization and substitutes three actual fake na
   assert.equal(guardChecks, 3);
   assert.deepEqual(dispatched, graph.nodes.map(n => n.action));
   assert.equal(receipts.length, 3);
-  assert.equal(select(savedGraph, pinned, binding, "after-test", receipts).kind, "slow");
+  assert.equal(select(savedGraph, pinned, binding, "after-test", receipts).kind, "reconcile");
 });
 
 test("missing dependencies, failed tools, new callback and ambiguous choices abstain", () => {
