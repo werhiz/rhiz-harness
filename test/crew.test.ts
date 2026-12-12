@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { renderContextPackForWorker } from "../src/context.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type {
@@ -1249,6 +1251,7 @@ test("Crew calls ContextBridge and persists a context.pack-selected event", asyn
     assert.equal(run.receipt.missions[0]!.workerProviderId, "worker:ctx");
     const selected = resolver.starts.get("work:ctx")!.contextPack;
     assert.ok(selected, "the exact selected ContextPack reaches the worker request");
+    assert.equal(event.payload.digest, `sha256:${createHash("sha256").update(renderContextPackForWorker(selected)).digest("hex")}`);
     assert.equal(selected.fragments[0]?.kind, "included-file");
     assert.equal(selected.fragments[0]?.kind === "included-file" ? selected.fragments[0].content : null, "export const x = 1;\n");
   } finally {
