@@ -30,8 +30,8 @@ export interface ContextBridgeSource {
 /**
  * Compute a ContextPack for one Work and persist the selection as a
  * `context.pack-selected` event. The pack itself is returned to the
- * caller (currently Crew) which can carry it into the worker or store
- * it to the worker; the event carries the content digest and shape. Replay
+ * caller (currently Crew) to supply to the worker or retain;
+ * the event carries the content digest and shape. Replay
  * can identify the selected bytes if the pack is retained by the host.
  */
 export class ContextBridge {
