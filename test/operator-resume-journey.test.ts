@@ -209,7 +209,9 @@ test("start, kill mid-run, resume, review, accept: the earlier refusal survives 
   // orphaned attempt must remain unchanged in the Ledger.
   const drifted = join(f.root, "drifted-verify.json");
   const altered = planFor("work:resume-journey");
-  altered.checks[0]!.config.args[1] += ";process.exit(0)";
+  // Keep the primary and negative control configurations identical so the
+  // plan passes schema admission and reaches the execution-identity guard.
+  for (const check of altered.checks) check.config.args[1] += ";void 0";
   writeFileSync(drifted, JSON.stringify(altered));
   const drift = spawnSync(process.execPath, [runner, "--repo", f.repo, "--contract", f.contract,
     "--verify", drifted, "--resume", "true"], { encoding: "utf8", env: env(f) });
