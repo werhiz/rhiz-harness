@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { compareIdentifiers } from "./identifier-order.js";
 
 import {
   ContextTaskClassSchema,
@@ -142,22 +143,10 @@ export const RuleCatalogSchema = z
   });
 export type RuleCatalog = z.infer<typeof RuleCatalogSchema>;
 
-const RepositoryPathSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(4_096)
-  .superRefine((value, ctx) => {
-    for (const issue of repositoryPathIssues(value)) {
-      ctx.addIssue({ code: "custom", message: issue });
-    }
-  })
-  .transform(normalizeRepositoryPath);
-
 export const RuleSelectionRequestSchema = z
   .object({
     taskClass: ContextTaskClassSchema,
-    paths: z.array(RepositoryPathSchema).default([]),
+    paths: z.array(RulePathPrefixSchema).default([]),
     maxRules: z.number().int().positive().max(100).default(12),
     includeMechanized: z.boolean().default(false),
     /** Guard ids proven active in this execution environment. Unlisted guards are not trusted. */
@@ -239,12 +228,6 @@ function specificity(rule: HarnessRule): number {
   return Number(rule.taskClasses.length > 0) + Number(rule.pathPrefixes.length > 0);
 }
 
-/** Locale-independent UTF-16 code-unit ordering. Distinct strings never compare equal. */
-function compareIds(left: string, right: string): number {
-  if (left === right) return 0;
-  return left < right ? -1 : 1;
-}
-
 function compareRules(left: HarnessRule, right: HarnessRule): number {
   const severity = severityRank(right.severity) - severityRank(left.severity);
   if (severity !== 0) return severity;
@@ -252,7 +235,7 @@ function compareRules(left: HarnessRule, right: HarnessRule): number {
   if (specific !== 0) return specific;
   const revision = right.revision - left.revision;
   if (revision !== 0) return revision;
-  return compareIds(left.id, right.id);
+  return compareIdentifiers(left.id, right.id);
 }
 
 export function parseRuleCatalog(input: unknown): RuleCatalog {
@@ -274,24 +257,15 @@ export function selectHarnessRules(
     .filter((rule) => appliesToTask(rule, request.taskClass) && appliesToPaths(rule, request.paths))
     .sort(compareRules);
 
-  const mechanized = applicable.filter((rule) => rule.binding === "mechanized");
-  const mechanicallyBound = mechanized.filter(
-    (rule) => rule.guardId !== undefined && activeGuards.has(rule.guardId),
-  );
-  const inactiveMechanized = mechanized.filter(
-    (rule) => rule.guardId === undefined || !activeGuards.has(rule.guardId),
-  );
-
-  // Fail closed: a rule is suppressed from Context only when the caller proves
-  // its named guard is active in this execution environment. A stale/missing
-  // guard therefore costs prompt tokens rather than silently dropping safety.
-  const injectable = request.includeMechanized
-    ? applicable
-    : applicable.filter(
-      (rule) => rule.binding !== "mechanized"
-        || rule.guardId === undefined
-        || !activeGuards.has(rule.guardId),
-    );
+  const mechanicallyBound: HarnessRule[] = [];
+  const inactiveMechanized: HarnessRule[] = [];
+  const injectable: HarnessRule[] = [];
+  for (const rule of applicable) {
+    const bound = rule.binding === "mechanized" && rule.guardId !== undefined && activeGuards.has(rule.guardId);
+    if (rule.binding === "mechanized") (bound ? mechanicallyBound : inactiveMechanized).push(rule);
+    // Suppress only a rule with an active guard, unless explicitly requested.
+    if (!bound || request.includeMechanized) injectable.push(rule);
+  }
   const selectedRules = injectable.slice(0, request.maxRules);
   const omittedByLimit = injectable.slice(request.maxRules);
 
@@ -307,8 +281,8 @@ export function selectHarnessRules(
       ruleId: rule.id,
       text: rule.text,
     })),
-    mechanicallyBoundRuleIds: mechanicallyBound.map((rule) => rule.id).sort(compareIds),
-    inactiveMechanizedRuleIds: inactiveMechanized.map((rule) => rule.id).sort(compareIds),
+    mechanicallyBoundRuleIds: mechanicallyBound.map((rule) => rule.id).sort(compareIdentifiers),
+    inactiveMechanizedRuleIds: inactiveMechanized.map((rule) => rule.id).sort(compareIdentifiers),
     omittedByLimitRuleIds: omittedByLimit.map((rule) => rule.id),
   });
 }
