@@ -204,6 +204,22 @@ test("start, kill mid-run, resume, review, accept: the earlier refusal survives 
   assert.match(mismatch.stderr, /cannot change the original build correlation/);
   assert.deepEqual(await readDurableLedgerEvents(ledgerDirectory), beforeMismatch);
 
+  // A saved continuation cannot replace its exact verification decisions or
+  // preparation before spending another worker attempt. The first refusal and
+  // orphaned attempt must remain unchanged in the Ledger.
+  const drifted = join(f.root, "drifted-verify.json");
+  const altered = planFor("work:resume-journey");
+  // Keep the primary and negative control configurations identical so the
+  // plan passes schema admission and reaches the execution-identity guard.
+  for (const check of altered.checks) check.config.args[1] += ";void 0";
+  writeFileSync(drifted, JSON.stringify(altered));
+  const drift = spawnSync(process.execPath, [runner, "--repo", f.repo, "--contract", f.contract,
+    "--verify", drifted, "--resume", "true"], { encoding: "utf8", env: env(f) });
+  assert.notEqual(drift.status, 0);
+  assert.match(drift.stderr, /exact persisted provider\/configuration and Work execution plan/);
+  assert.deepEqual(await readDurableLedgerEvents(ledgerDirectory), beforeMismatch);
+  assert.equal(readdirSync(f.log).filter(name => name.startsWith("turn-")).length, 2);
+
   // 3. resume continues the same Work and hands the worker the refusal that predates this process.
   const resumed = cliRun(f, ["resume", "work:resume-journey", "--json"]);
   assert.equal(resumed.status, 0, `resume failed:\n${resumed.stderr}`);

@@ -330,16 +330,28 @@ const localConfig = args["local-config"]
   ? LocalWorkerConfigSchema.or(CliWorkerConfigSchema).parse(JSON.parse(await readFile(resolve(args["local-config"]), "utf8")))
   : null;
 const executionBindingPath = join(ledgerRoot, "execution-provider.json");
-const executionBinding = JSON.stringify({ schema: "rhiz/execution-provider/v1", provider: localConfig ? "local-model" : "codex", config: localConfig });
+const digestPacket = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+const executionIdentity = { workId: work.id, baseRevision, remoteName, task: resolvedTaskIdentity,
+  preparation: resolvedPreparationIdentity, policy: governedPolicy ? digestPacket(governedPolicy.envelopeBytes) : null };
+const providerIdentity = { provider: localConfig ? "local-model" : "codex", config: localConfig };
+const legacyBinding = JSON.stringify({ schema: "rhiz/execution-provider/v1", ...providerIdentity });
+const executionBinding = JSON.stringify({ schema: "rhiz/execution-provider/v2", ...providerIdentity, identity: executionIdentity });
 let previousBinding;
 try { previousBinding = await readFile(executionBindingPath, "utf8"); }
 catch (error) { if (error?.code !== "ENOENT") throw error; }
 if (args.resume === "true") {
-  if (previousBinding !== executionBinding) throw new Error("resume requires the exact persisted provider/configuration; no fallback or legacy route inference");
+  if (previousBinding === legacyBinding) {
+    // Existing Work predates the plan pin. Do not rewrite history or claim
+    // that these old inputs were bound at creation. Preserve the old route
+    // check and the independently bound active-verification recovery check.
+    process.stderr.write("Legacy execution binding: original plan identity unavailable; active verification still requires its exact Ledger-bound recovery packet.\n");
+  } else if (previousBinding !== executionBinding) {
+    throw new Error("resume requires the exact persisted provider/configuration and Work execution plan; no fallback or changed decisions");
+  }
 } else if (previousBinding !== undefined && previousBinding !== executionBinding) {
-  throw new Error("Work provider/configuration is immutable; use governed new Work for a new route");
+  throw new Error("Work provider/configuration and execution plan are immutable; use governed new Work for a new route or plan");
 } else if (previousBinding === undefined) {
-  await writeFile(executionBindingPath, executionBinding, { mode: 0o600, flag: "wx" });
+  await writeFile(executionBindingPath, executionBinding, { mode: 0o600, flag: "wx", flush: true });
 }
 const host = localConfig
   ? new LocalModelHost(new LocalModelWorkerProvider(localConfig.backend === "llama-cli" ? new CliLocalInference(localConfig) : new OllamaLocalInference(localConfig), createDefaultSandboxLauncher(), localConfig.permittedPaths))
@@ -531,9 +543,6 @@ if (resuming && benchmarkCaseId !== null) throw new Error("--resume cannot be co
 let firstAttemptNumber = 1;
 let recovery;
 const packetPath = join(ledgerRoot, "verification-recovery.json");
-const digestPacket = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-const executionIdentity = { workId: work.id, baseRevision, remoteName, task: resolvedTaskIdentity,
-  preparation: resolvedPreparationIdentity, policy: governedPolicy ? digestPacket(governedPolicy.envelopeBytes) : null };
 let closedOrphanedAttemptIds = [];
 // What a resumed run carried forward from earlier attempts, for the receipt.
 let carriedRefusals = null;
