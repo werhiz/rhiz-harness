@@ -254,7 +254,7 @@ function nextActionFor(
   // otherwise the CLI refuses both review (no target) and resume (wrong action).
   // An attestation-only verification waits on the same independent passing review.
   const reviewMissing = blocked("review-missing") || blocked("attestation-needs-review");
-  if (reviewMissing && verificationEventId !== undefined && active === 0) {
+  if (reviewMissing && verificationEventId !== undefined && active === 0 && !board.activeVerification) {
     return { nextAction: "review", nextActionReason: "verified, waiting on an independent review" };
   }
   if (active > 0) return { nextAction: "resume", nextActionReason: `${active} attempt(s) have no terminal event` };

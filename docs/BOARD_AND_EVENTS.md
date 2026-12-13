@@ -238,7 +238,9 @@ The falsifiability report names both mechanically proven required criteria and e
 
 ## Verification abandoned
 
-`verification.abandoned` records that the process running a verification died before `verification.result` (issue #10). It carries the verification id, contract revision, and a reason, and only a service actor (`service:operator-resume`) may append it. It is an Observation, not an outcome: it clears `activeVerification`, is listed in `abandonedVerifications` for reconstruction, and is never added to `verifications`, so it is neither a pass nor a fail and acceptance still requires a fresh, complete independent verification. It must match the active verification id and revision. A `verification.result` for an abandoned id is a violation: a late result from the dead process is not admitted. The resume service never appends `verification.result`.
+`verification.abandoned` records that the process running a verification died before `verification.result` (issue #10). It carries the verification id, contract revision, and a reason, and only a service actor may append it. It is an Observation, not an outcome: it clears `activeVerification`, is listed in `abandonedVerifications` for reconstruction, and is never added to `verifications`, so it is neither a pass nor a fail and acceptance still requires a fresh, complete independent verification. It must match the active verification id and revision. A `verification.result` for an abandoned id is a violation: a late result from the dead process is not admitted. The resume service never appends `verification.result`.
+
+The abandoned ID cannot be restarted. Prior results remain in the Ledger for diagnostics. After abandonment, fresh verification must support any new candidate checkpoint, head advancement or verification-dependent acceptance. Earlier passing reviews no longer authorize acceptance. A prior independent refusal continues to block acceptance.
 
 A verification event does not automatically produce acceptance. Board evaluates current-revision proof, review requirements, open decisions, active lifecycles, parking, and executor independence when determining readiness.
 

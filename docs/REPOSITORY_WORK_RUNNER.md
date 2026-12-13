@@ -35,7 +35,18 @@ Optional arguments:
 `--resume true` continues the Work its Ledger already holds. Any attempt whose process ended without a
 terminal event is closed as a recoverable failure by `service:repository-runner-resume`. Then the
 remaining `maxAttempts` budget is spent on the same Work. Resume refuses terminal Work, `ready` Work,
-a spent budget, a contract that differs from the one the Work was opened with, and benchmark runs.
+a contract that differs from the one the Work was opened with, and benchmark runs.
+
+If the process died during verification, the runner first obtains the exclusive Ledger writer lease.
+A valid recovery packet resumes the same verification and preserved candidate without spending
+another worker attempt, even at the attempt limit. Missing or changed bound evidence stops recovery.
+Only an older local verifier start carrying exactly the preceding artifact identity with no recovery
+packet may be abandoned. It needs remaining attempt budget for new work and a fresh verification.
+
+New executions persist a v2 execution binding outside the candidate workspace. It pins the provider
+configuration, base revision, remote, parsed Work and verification plan, preparation identity, and
+governed policy digest. Resume compares this binding before starting another worker. Legacy v1
+bindings retain their original provider check and report that the original plan was not pinned.
 
 Worker selection reads accepted outcomes from every other Work Ledger in the repository through
 `RouterBridge` `evidenceEvents` (ADR 0026). The receipt records how many Work items were read, and

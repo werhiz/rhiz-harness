@@ -363,16 +363,31 @@ test("resume replaces only an unbound local verification after acquiring the wri
     git(remote, ["update-ref", "-d", ref, git(remote, ["rev-parse", ref])]);
     const reference = join(f.root, "reference");
     renameSync(directory, reference);
+    async function seedHistoricalStream(changeIdentity: boolean) {
+      const ledger = await DurableEventLedger.open({ directory, ledgerId: "ledger:" + workId });
+      try {
+        copyFileSync(join(reference, "execution-provider.json"), join(directory, "execution-provider.json"));
+        for (const event of events) {
+          if (event.type === "verification.started") {
+            const identity = event.evidence[0]!;
+            await ledger.append({ ...event, evidence: [changeIdentity
+              ? { ...identity, id: "artifact-identity:other" } : identity] });
+            break;
+          }
+          await ledger.append(event);
+        }
+      } finally { await ledger.close(); }
+    }
+    await seedHistoricalStream(true);
+    const badIdentity = await readDurableLedgerEvents(directory);
+    const changed = cliRun(f, ["resume", workId, "--json"]);
+    assert.notEqual(changed.status, 0);
+    assert.match(changed.stderr, /no durable recovery binding/);
+    assert.deepEqual(await readDurableLedgerEvents(directory), badIdentity);
+    renameSync(directory, join(f.root, "bad-identity"));
+    await seedHistoricalStream(false);
     const ledger = await DurableEventLedger.open({ directory, ledgerId: "ledger:" + workId });
     try {
-      copyFileSync(join(reference, "execution-provider.json"), join(directory, "execution-provider.json"));
-      for (const event of events) {
-        if (event.type === "verification.started") {
-          await ledger.append({ ...event, evidence: event.evidence.slice(0, 1) });
-          break;
-        }
-        await ledger.append(event);
-      }
       const busy = cliRun(f, ["resume", workId, "--json"]);
       assert.notEqual(busy.status, 0);
       assert.match(busy.stderr, /already open|writer lease|locked/i);

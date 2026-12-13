@@ -10,6 +10,7 @@ import {
   passingVerification,
   passingVerificationSequence,
   successfulExecution,
+  reviewer,
   verifier,
   verificationStart,
   work,
@@ -165,6 +166,35 @@ test("a late result from the abandoned verifier is a violation", async () => {
   const board = projectBoard([...(await ledger.replay("stream:work:1")), passingVerification()]);
   assert.equal(board.violations.at(-1)?.code, "verification-not-active");
   assert.equal(board.verifications.length, 0);
+});
+
+test("abandoning a recheck retires earlier approvals and requires a fresh verification ID", () => {
+  const prior = [
+    ...successfulExecution(reviewedContract()), ...passingVerificationSequence(),
+    event("review.started", { reviewId: "review:prior", contractRevision: 1 }, { actor: reviewer }),
+    event("review.result", {
+      reviewId: "review:prior", contractRevision: 1, status: "pass", summary: "original candidate",
+    }, { actor: reviewer }),
+  ];
+  assert.equal(acceptanceReadiness(projectBoard(prior)).ready, true);
+  const interrupted = verificationStart(verifier, 1, "verification:2");
+  assert.equal(summarizeOperatorWork([...prior.slice(0, -2), interrupted]).nextAction, "resume");
+  const abandoned = [...prior, interrupted, event("verification.abandoned", {
+    verificationId: "verification:2", contractRevision: 1, reason: "interrupted",
+  }, { actor: resumeService })];
+  const state = assertUnverifiedAction(abandoned, "resume");
+  assert.equal(state.state, "verifying");
+  assert.equal(state.verification.count, 1, "keep the original result for history");
+  const reused = projectBoard([...abandoned, verificationStart(verifier, 1, "verification:2")]);
+  assert.equal(reused.activeVerification, null);
+  assert.equal(reused.violations.at(-1)?.code, "verification-not-active");
+  const fresh = verificationStart(verifier, 1, "verification:3");
+  const late = projectBoard([...abandoned, fresh, passingVerification(verifier, 1, "verification:2")]);
+  assert.equal(late.violations.at(-1)?.code, "verification-not-active");
+  assert.equal(late.activeVerification?.id, "verification:3");
+  const verified = [...abandoned, fresh, passingVerification(verifier, 1, "verification:3")];
+  assert.equal(summarizeOperatorWork(verified).nextAction, "review");
+  assert.equal(acceptanceReadiness(projectBoard(verified)).ready, false);
 });
 
 test("abandonment must match the active verification id and revision", () => {
