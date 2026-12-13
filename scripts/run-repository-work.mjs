@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -558,9 +558,26 @@ if (resuming) {
     throw new Error(`Work ${work.id} is verified and ${existing.state}; review or accept it rather than resuming`);
   }
   const spent = Object.keys(existing.attempts).length;
-  if (existing.activeVerification) {
-    const started = existingEvents.find(e => e.type === "verification.started" && e.payload.verificationId === existing.activeVerification.id);
-    const digest = started?.evidence.find(e => e.kind === "receipt" && e.id === "verification-recovery:v1")?.digest;
+  // DurableEventLedger.open holds the exclusive writer lease through Verify.
+  // Only the local verifier's old, identity-only start can be abandoned.
+  // Any partial or changed packet binding must still fail closed.
+  const active = existing.activeVerification;
+  const starts = active ? existingEvents.filter(e => e.type === "verification.started" &&
+    e.payload.verificationId === active.id) : [];
+  const started = starts[0];
+  if (active) {
+    assert.ok(starts.length === 1 && !existing.violations.length &&
+      started.actor.kind === verifierActor.kind && started.actor.id === verifierActor.id &&
+      started.payload.contractRevision === existing.contractRevision,
+      "active verification has no unique matching local verifier");
+  }
+  const observed = started && existingEvents[existingEvents.indexOf(started) - 1];
+  const legacy = observed?.type === "artifact.observed" && observed.actor.id === verifierActor.id &&
+    started.evidence.length === 1 && started.evidence[0].digest === observed.payload.digest &&
+    started.evidence[0].kind === "artifact-identity" &&
+    started.evidence[0].id.startsWith("artifact-identity:") && !!started.evidence[0].digest;
+  if (active && !legacy) {
+    const digest = started.evidence.find(e => e.kind === "receipt" && e.id === "verification-recovery:v1")?.digest;
     assert.ok(digest, "active verification has no durable recovery binding");
     const bytes = await readFile(packetPath);
     assert.equal(digestPacket(bytes), digest, "verification recovery packet changed");
@@ -573,6 +590,13 @@ if (resuming) {
     recovery = { packet, digest, eventId: started.id };
     firstAttemptNumber = spent;
   } else {
+    if (legacy) {
+      if (spent >= attemptBudget) throw new Error(`Work ${work.id} has spent its attempt budget of ${attemptBudget}`);
+      const unexpectedPacket = await lstat(packetPath).catch(error => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      assert.ok(!unexpectedPacket, "unbound verification has an unexpected recovery packet");
+    }
     closedOrphanedAttemptIds = await closeOrphanedAttempts({
       ledger, streamId, actor: { id: "service:repository-runner-resume", kind: "service" },
     });
