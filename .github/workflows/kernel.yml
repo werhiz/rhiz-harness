@@ -52,7 +52,9 @@ jobs:
   guards:
     name: Complete guard falsifiers
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # 142 guards took 36 minutes on a hosted runner (run 48191109057); this
+    # branch adds 26 native-review guards, and 50 minutes cut the job off.
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@v4
