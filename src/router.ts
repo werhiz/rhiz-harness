@@ -14,20 +14,40 @@ export const EngineeringDecisionSchema = z.object({
 export function recommendEngineeringDecision(input: unknown): string {
   const { kind, facts: f } = EngineeringDecisionSchema.parse(input);
   const yes = (key: string) => f[key] === true;
-  const number = (key: string) => typeof f[key] === "number" ? f[key] as number : 0;
-  if (kind==="recovery" && number("retryCount")>=2) return "stop";
-  if (!["reuse","inference"].includes(kind) && f.authorized !== true) return "park";
-  if (yes("duplicate")) return "skip";
+  const number = (key: string) => {
+    const value = f[key];
+    return typeof value === "number" ? value : 0;
+  };
+  const retryCount = number("retryCount");
+  const requiresWorkPrerequisites = kind !== "reuse" && kind !== "inference";
+  const verificationAvailableOrUnknown = f.verificationAvailable === undefined || yes("verificationAvailable");
+
+  if (kind === "recovery" && retryCount >= 2) return "stop";
   if (f.authorized === false || number("paidCostUsd") > number("budgetUsd")) return "park";
-  if (f.verificationAvailable !== true && !["inference", "reuse"].includes(kind)) return "park";
+
+  // Explicitly insufficient evidence can rule a regression out of triage.
+  if (kind === "regression" && f.regressionConfirmed === false
+      && f.evidenceSufficient === false && verificationAvailableOrUnknown) return "skip";
+  if (requiresWorkPrerequisites && !yes("authorized")) return "park";
+  if (yes("duplicate")) return kind === "duplicate" || kind === "recovery" ? "park" : "skip";
+
+  // An advisory retry can recover from a transient failure before verification.
+  if (kind === "recovery" && yes("transientFailure") && verificationAvailableOrUnknown) {
+    if (typeof f.duplicate === "number" || typeof f.paidCostUsd === "boolean"
+        || typeof f.budgetUsd === "boolean") return "park";
+    if (f.retryCount === 0) return "retry";
+    return retryCount >= 1 ? "stop" : "park";
+  }
+  if (requiresWorkPrerequisites && !yes("verificationAvailable")) return "park";
   switch (kind) {
-    case "duplicate": case "authority": return f.verificationAvailable===true ? "execute" : "park";
+    case "duplicate":
+    case "authority": return "execute";
     case "regression": return yes("regressionConfirmed") ? "execute" : "park";
     case "priority": return number("priorityValue") > number("risk") + number("verificationCost") ? "execute" : "skip";
     case "capability": return yes("localCapable") ? "execute" : "park";
     case "reasoning": return yes("complexReasoning") ? "park" : "execute";
     case "evidence": return yes("evidenceSufficient") ? "execute" : "revise";
-    case "recovery": return number("retryCount") >= 2 ? "stop" : yes("transientFailure") ? "retry" : yes("instructionCorrectable") ? "revise" : "park";
+    case "recovery": return yes("instructionCorrectable") ? "revise" : "park";
     case "reuse": return yes("verifiedLesson") && yes("compatibleScope") && yes("evidenceSufficient") ? "reuse" : "park";
     case "inference": return yes("authorized") && yes("localOnly") && !yes("deterministicAnswerAvailable") && number("inferenceExpectedValue") > number("inferenceCost") ? "infer" : "skip";
   }
