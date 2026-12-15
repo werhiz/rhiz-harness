@@ -37,6 +37,8 @@ terminal event is closed as a recoverable failure by `service:repository-runner-
 remaining `maxAttempts` budget is spent on the same Work. Resume refuses terminal Work, `ready` Work,
 a spent budget, a contract that differs from the one the Work was opened with, and benchmark runs.
 
+New executions persist a v2 execution binding outside the candidate workspace. It pins the provider configuration, base revision, remote, parsed Work and verification plan, preparation identity, and governed policy digest. Resume compares this binding before starting another worker. Legacy v1 bindings retain their original provider check and report that the original plan was not pinned; existing active-verification recovery still requires its exact Ledger-bound packet. This is a recovery identity guarantee, not an authority grant or a native model-callback optimization.
+
 Worker selection reads accepted outcomes from every other Work Ledger in the repository through
 `RouterBridge` `evidenceEvents` (ADR 0026). The receipt records how many Work items were read, and
 which Ledgers could not be read, in `composition.routerEvidence`.
