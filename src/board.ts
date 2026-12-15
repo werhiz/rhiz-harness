@@ -154,6 +154,17 @@ export interface ReviewProjection {
   status: "pass" | "fail";
 }
 
+export interface AbandonedVerificationProjection {
+  /** Ledger-order cutoffs. Keep earlier results for history, never for a new pass. */
+  verificationCount: number;
+  reviewCount: number;
+  eventId: string;
+  verificationId: string;
+  contractRevision: number;
+  actor: ActorRef;
+  reason: string;
+}
+
 export interface ActiveCheckProjection {
   id: string;
   contractRevision: number;
@@ -258,6 +269,8 @@ export interface BoardProjection {
   activeVerification: ActiveCheckProjection | null;
   activeReview: ActiveCheckProjection | null;
   verifications: VerificationProjection[];
+  /** Verifications closed by process death. Reconstruction only; never proof. */
+  abandonedVerifications: AbandonedVerificationProjection[];
   reviews: ReviewProjection[];
   acceptedBy: ActorRef | null;
   parkedReason: string | null;
@@ -282,6 +295,7 @@ export function emptyBoard(): BoardProjection {
     activeVerification: null,
     activeReview: null,
     verifications: [],
+    abandonedVerifications: [],
     reviews: [],
     acceptedBy: null,
     parkedReason: null,
@@ -540,6 +554,11 @@ export interface AcceptanceReadiness {
   reviewEventId?: string;
 }
 
+function verificationsSinceAbandonment(board: BoardProjection): VerificationProjection[] {
+  const cutoff = board.abandonedVerifications.at(-1)?.verificationCount;
+  return cutoff ? board.verifications.slice(cutoff) : board.verifications;
+}
+
 export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness {
   const contract = board.contract;
   if (!contract) {
@@ -560,7 +579,7 @@ export function acceptanceReadiness(board: BoardProjection): AcceptanceReadiness
   const unproven = authorshipUnproven(board);
   if (unproduced !== null) block("candidate-unproduced", unproduced);
   else if (unproven !== null) block("authorship-unproven", `authorship is unproven: ${unproven}`);
-  const currentVerifications = board.verifications.filter(
+  const currentVerifications = verificationsSinceAbandonment(board).filter(
     (verification) => verification.contractRevision === board.contractRevision && verification.status === "pass",
   );
   const executionActors = executionActorIds(board);
@@ -703,9 +722,14 @@ export function isAttestationOnly(verification: VerificationProjection): boolean
  */
 export function latestIndependentReview(board: BoardProjection): ReviewProjection | undefined {
   const executionActors = executionActorIds(board);
-  return board.reviews
-    .filter((review) => review.contractRevision === board.contractRevision && !executionActors.has(review.actor.id))
-    .at(-1);
+  const cutoff = board.abandonedVerifications.at(-1)?.reviewCount ?? 0;
+  for (let i = board.reviews.length - 1; i >= 0; i--) {
+    const review = board.reviews[i]!;
+    if (review.contractRevision !== board.contractRevision || executionActors.has(review.actor.id)) continue;
+    // Process death invalidates old approvals. It cannot erase a refusal.
+    return review.status === "pass" && i < cutoff ? undefined : review;
+  }
+  return undefined;
 }
 
 export function attestationSatisfied(
@@ -865,7 +889,7 @@ function deriveState(board: BoardProjection): WorkState {
     }
   }
 
-  const latestVerification = board.verifications.at(-1);
+  const latestVerification = verificationsSinceAbandonment(board).at(-1);
   if (attempts.some((attempt) => attempt.state === "finished") && board.contract?.verificationPolicy.required) {
     if (!latestVerification || latestVerification.contractRevision !== board.contractRevision || latestVerification.status !== "pass") {
       return "verifying";
@@ -1150,6 +1174,9 @@ export function projectEvent(input: BoardProjection, event: HarnessEvent): Board
       if (board.activeVerification) {
         return violation(board, event, "verification-already-active", `verification ${board.activeVerification.id} is already active`);
       }
+      if (board.abandonedVerifications.some((item) => item.verificationId === event.payload.verificationId)) {
+        return violation(board, event, "verification-not-active", "an abandoned verification id cannot be reused");
+      }
       board = {
         ...board,
         activeVerification: {
@@ -1160,7 +1187,32 @@ export function projectEvent(input: BoardProjection, event: HarnessEvent): Board
       };
       break;
     }
+    case "verification.abandoned": {
+      const active = board.activeVerification;
+      if (event.actor.kind !== "service") {
+        return violation(board, event, "verification-not-active", "only a service actor may record process death of a verification");
+      }
+      if (!active || active.id !== event.payload.verificationId || active.contractRevision !== event.payload.contractRevision) {
+        return violation(board, event, "verification-not-active", `abandonment of ${event.payload.verificationId} does not match the active verification lifecycle`);
+      }
+      board = {
+        ...board,
+        activeVerification: null,
+        abandonedVerifications: [
+          ...board.abandonedVerifications,
+          {
+            eventId: event.id, verificationId: active.id, contractRevision: active.contractRevision,
+            actor: event.actor, reason: event.payload.reason,
+            verificationCount: board.verifications.length, reviewCount: board.reviews.length,
+          },
+        ],
+      };
+      break;
+    }
     case "verification.result": {
+      if (board.abandonedVerifications.some((item) => item.verificationId === event.payload.verificationId)) {
+        return violation(board, event, "verification-not-active", `verification ${event.payload.verificationId} was abandoned; a late result cannot be admitted`);
+      }
       if (event.payload.contractRevision !== board.contractRevision) {
         return violation(board, event, "revision-mismatch", "verification result references a stale contract revision");
       }
@@ -1331,7 +1383,7 @@ export function projectEvent(input: BoardProjection, event: HarnessEvent): Board
         return violation(board, event, "duplicate-integration-checkpoint", `checkpoint ${event.payload.checkpoint.id} is already recorded`);
       }
       if (event.payload.checkpoint.class === "integration-candidate") {
-        const proof = board.verifications.find((item) => item.eventId === event.payload.checkpoint.verificationEventId);
+        const proof = verificationsSinceAbandonment(board).find((item) => item.eventId === event.payload.checkpoint.verificationEventId);
         if (proof?.status !== "pass" || proof.contractRevision !== board.contractRevision) {
           return violation(board, event, "checkpoint-candidate-ineligible", "integration candidate must reference a passing verification for the current Work revision");
         }
@@ -1453,7 +1505,7 @@ export function projectEvent(input: BoardProjection, event: HarnessEvent): Board
       if (event.payload.proofHead !== event.payload.head) {
         return violation(board, event, "integration-proof-mismatch", "final proof must bind to the exact advanced head");
       }
-      const proof = board.verifications.find((item) => item.eventId === event.payload.verificationEventId);
+      const proof = verificationsSinceAbandonment(board).find((item) => item.eventId === event.payload.verificationEventId);
       if (proof?.status !== "pass" || proof.contractRevision !== board.contractRevision) {
         return violation(board, event, "integration-proof-mismatch", "head advancement requires passing proof for the current Work revision");
       }

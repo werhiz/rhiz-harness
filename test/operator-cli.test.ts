@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, renameSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { readDurableLedgerEvents } from "../adapters/local/durable-ledger.js";
+import { DurableEventLedger, readDurableLedgerEvents } from "../adapters/local/durable-ledger.js";
 
 import { cli, git, fixture, cliRun, json, planFor } from "./operator-cli-fixture.js";
 
@@ -340,4 +340,80 @@ test("operator CLI refuses a provider pass contradicted by critical findings", (
   } finally {
     rmSync(f.root, { recursive: true, force: true });
   }
+});
+
+test("resume replaces only an unbound local verification after acquiring the writer lease", async () => {
+  const f = fixture();
+  const workId = "work:legacy-verifier";
+  const files = f.writeWork(workId, true);
+  const contract = JSON.parse(readFileSync(files.contract, "utf8"));
+  contract.workerPolicy.maxAttempts = 2;
+  writeFileSync(files.contract, JSON.stringify(contract));
+  const directory = join(f.repo, ".git", "rhiz-harness", "ledgers", "work-legacy-verifier");
+  try {
+    const run = cliRun(f, ["start", "--contract", files.contract, "--verify", files.verify, "--json"]);
+    assert.equal(run.status, 0, run.stderr);
+    // Seed a separate historical stream whose local verifier ended before
+    // candidate packet bindings existed. Leave the reference Ledger intact.
+    const events = await readDurableLedgerEvents(directory);
+    // Work integration occurs only after Verify. The disposable bare remote
+    // must likewise reflect the pre-integration state.
+    const remote = join(f.root, "remote.git");
+    const ref = "refs/rhiz/work/work-legacy-verifier/candidate";
+    git(remote, ["update-ref", "-d", ref, git(remote, ["rev-parse", ref])]);
+    const reference = join(f.root, "reference");
+    renameSync(directory, reference);
+    async function seedHistoricalStream(changeIdentity: boolean) {
+      const ledger = await DurableEventLedger.open({ directory, ledgerId: "ledger:" + workId });
+      try {
+        copyFileSync(join(reference, "execution-provider.json"), join(directory, "execution-provider.json"));
+        for (const event of events) {
+          if (event.type === "verification.started") {
+            const identity = event.evidence[0]!;
+            await ledger.append({ ...event, evidence: [changeIdentity
+              ? { ...identity, id: "artifact-identity:other" } : identity] });
+            break;
+          }
+          await ledger.append(event);
+        }
+      } finally { await ledger.close(); }
+    }
+    await seedHistoricalStream(true);
+    const badIdentity = await readDurableLedgerEvents(directory);
+    const changed = cliRun(f, ["resume", workId, "--json"]);
+    assert.notEqual(changed.status, 0);
+    assert.match(changed.stderr, /no durable recovery binding/);
+    assert.deepEqual(await readDurableLedgerEvents(directory), badIdentity);
+    renameSync(directory, join(f.root, "bad-identity"));
+    await seedHistoricalStream(false);
+    const ledger = await DurableEventLedger.open({ directory, ledgerId: "ledger:" + workId });
+    try {
+      const busy = cliRun(f, ["resume", workId, "--json"]);
+      assert.notEqual(busy.status, 0);
+      assert.match(busy.stderr, /already open|writer lease|locked/i);
+    } finally { await ledger.close(); }
+    const packet = join(directory, "verification-recovery.json");
+    copyFileSync(join(reference, "verification-recovery.json"), packet);
+    const before = await readDurableLedgerEvents(directory);
+    const mismatch = cliRun(f, ["resume", workId, "--json"]);
+    assert.notEqual(mismatch.status, 0);
+    assert.match(mismatch.stderr, /unexpected recovery packet/);
+    assert.deepEqual(await readDurableLedgerEvents(directory), before);
+    rmSync(packet);
+    const retry = cliRun(f, ["resume", workId, "--json"]);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(json(retry).status.state, "reviewing");
+    const resumed = await readDurableLedgerEvents(directory);
+    const starts = resumed.filter(e => e.type === "verification.started");
+    const abandoned = resumed.filter(e => e.type === "verification.abandoned");
+    const results = resumed.filter(e => e.type === "verification.result");
+    assert.equal(resumed.filter(e => e.type === "attempt.started").length, 2);
+    assert.equal(starts.length, 2);
+    assert.equal(abandoned.length, 1);
+    assert.equal(results.length, 1);
+    assert.equal(abandoned[0]!.payload.verificationId, starts[0]!.payload.verificationId);
+    assert.notEqual(starts[1]!.payload.verificationId, starts[0]!.payload.verificationId);
+    assert.equal(results[0]!.payload.verificationId, starts[1]!.payload.verificationId);
+    assert.equal(results[0]!.payload.status, "pass");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
