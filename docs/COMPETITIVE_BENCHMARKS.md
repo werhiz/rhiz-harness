@@ -44,6 +44,19 @@ ownership and partial evidence controls. See [Portable agent handoff](AGENT_HAND
 for the independent Rhiz candidate and provenance boundary. No comparative
 execution or speedup is claimed; pin the comparator revision before testing.
 
+## Focused efficiency comparators (2026-12-11)
+
+| Source | Lesson to test through existing Rhiz seams |
+| --- | --- |
+| [HarnessMM](https://arxiv.org/abs/2610.32813) | Guarded decision reuse and actual callback substitution; count omitted calls, full-task tokens and verified completion (#65). |
+| [Agentless](https://arxiv.org/abs/2407.01489) and [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) | Baseline the smallest localization, repair and validation loop before adding agents or workflow layers. |
+| [SWE-agent](https://arxiv.org/abs/2405.15793) | Test agent-facing interface quality on the same task, not feature count. |
+| [Temporal](https://docs.temporal.io/durable-execution) | Replay known receipts; reconcile uncertain effects before retries. Keep the existing Ledger as authority. |
+| [Anthropic](https://www.anthropic.com/research/building-effective-agents) | Use deterministic workflows where possible; require measured benefit from additional complexity. |
+| [DeepSeek Harness lifecycle](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/agent-lifecycle.md) | Investigate the native `llm/stream` waterfall and immutable tool receipts at the pinned SDK version. Guard must remain in the dispatch path. |
+
+These are research inputs, not reproduced Rhiz improvements. No source code imported. A comparison must include authoring, failed/abstained callbacks, recovery and verification costs and held-out work. No extra model calls, framework, or dependency without measured benefit. For a standalone baseline, pin the exact upstream revision and license before execution or source adaptation.
+
 ## Two comparison tracks
 
 1. **Controlled harness experiment:** same model/provider/effort, repository base,

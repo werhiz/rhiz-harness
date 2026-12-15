@@ -78,7 +78,7 @@ Applicable Rules are ordered by:
 3. newer Rule revision;
 4. locale-independent Rule id code-unit order.
 
-The caller declares a maximum number of Rules supplied to Context. Omitted applicable Rules are named in the selection result so context pressure is observable rather than silent.
+The caller declares a maximum number of Rules supplied to Context. Omitted applicable Rules are named in the selection result so context pressure is observable rather than silent. Under the candidate refinement in [ADR 0028](decisions/0028-single-rule-selection-and-context-identity.md), Context preserves the resulting selected rules regardless of retrieval strategy, deduplicates only identical rule identities and text, refuses conflicting identities or over-budget packs, and records the exact rendered ContextPack digest.
 
 Path matching deliberately uses repository-relative literal prefixes in v1. Globs, absolute paths, backslashes, and `..` traversal are refused rather than interpreted differently by different hosts.
 

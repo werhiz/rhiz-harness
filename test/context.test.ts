@@ -262,11 +262,20 @@ test("selectHistory: broad uses maxHistoryEvents", () => {
   assert.equal(chosen[0]?.eventCount, 30);
 });
 
-test("selectRules: minimal caps at 3, balanced at 6, broad at all", () => {
+test("Context preserves all distinct preselected rules under every retrieval strategy", () => {
   const rules = fileOptions().rules;
-  assert.equal(selectRules(rules, "minimal", 1000).length, 3);
-  assert.equal(selectRules(rules, "balanced", 1000).length, 4);
-  assert.equal(selectRules(rules, "broad", 1000).length, 4);
+  for (const strategy of ["minimal", "balanced", "broad", "explicit"] as const) {
+    assert.deepEqual(selectRules([...rules, rules[0]!], strategy, 1000).map(r => [r.ruleId, r.text]),
+      rules.map(r => [r.ruleId, r.text]));
+  }
+  assert.throws(() => selectRules([rules[0]!, { ...rules[0]!, text: "different instruction" }], "minimal", 1000), ContextValidationError);
+  assert.throws(() => selectRules([{ ruleId: "rule:long", text: "Never permit this effect" }], "minimal", 1), ContextConfigurationError);
+});
+
+test("over-budget composed Context refuses before silently dropping selected instructions", () => {
+  const budget = { ...DEFAULT_CONTEXT_CONFIG.tokenBudget, rule: 1 };
+  assert.throws(() => makePack({ tokenBudget: budget }), ContextBudgetExceededError);
+  assert.throws(() => makePack({ tokenBudget: { ...DEFAULT_CONTEXT_CONFIG.tokenBudget, total: 1 } }), ContextBudgetExceededError);
 });
 
 test("selectArchitectureDocs: minimal picks none, balanced at 2, broad at all", () => {
@@ -419,7 +428,7 @@ test("validateContextBudget reports withinBudget=false when a per-kind cap is ex
     },
     perFileHardCap: 8_000,
   };
-  const oversizePack = makePack(customConfig, {
+  const oversizePack = makePack({ ...customConfig, tokenBudget: { ...customConfig.tokenBudget, includedFile: 40_000 } }, {
     fileContents: {
       "src/oversize.ts": "a".repeat(40_000),
       "src/oversize-2.ts": "b".repeat(40_000),
@@ -447,7 +456,7 @@ test("validateContextBudget reports the total budget exceeded when totalTokens >
     },
     perFileHardCap: 100_000,
   };
-  const oversizedPack = makePack(customConfig);
+  const oversizedPack = makePack({ ...customConfig, tokenBudget: { ...customConfig.tokenBudget, total: 60_000 } });
   const breakdown = validateContextBudget(oversizedPack, customConfig);
   if (breakdown.withinBudget) {
     assert.fail("expected the oversize pack to exceed the total budget");
@@ -535,6 +544,8 @@ test("DEFAULT_CONTEXT_CONFIG is frozen and matches the documented defaults", () 
   assert.ok(Object.isFrozen(DEFAULT_CONTEXT_CONFIG));
   assert.equal(DEFAULT_CONTEXT_CONFIG.strategy, "minimal");
   assert.equal(DEFAULT_CONTEXT_CONFIG.tokenBudget.total, 60_000);
+  assert.ok(Object.isFrozen(DEFAULT_CONTEXT_CONFIG.tokenBudget));
+  assert.deepEqual(DEFAULT_CONTEXT_CONFIG, parseContextConfig({}));
 });
 
 test("ContextError subclasses carry stable codes", () => {

@@ -175,15 +175,7 @@ export type ContextTokenBudget = z.infer<typeof ContextTokenBudgetSchema>;
 
 export const ContextConfigSchema = z.object({
   strategy: ContextStrategySchema.default("minimal"),
-  tokenBudget: ContextTokenBudgetSchema.default(() => ({
-    includedFile: 40_000,
-    selectedSymbol: 20_000,
-    history: 10_000,
-    rule: 8_000,
-    architectureDoc: 15_000,
-    skill: 8_000,
-    total: 60_000,
-  })),
+  tokenBudget: ContextTokenBudgetSchema.default(() => ContextTokenBudgetSchema.parse({})),
   markerPrefix: z.string().trim().min(1).max(20).default("ctx"),
   maxHistoryEvents: z.number().int().nonnegative().default(50),
   perFileHardCap: z.number().int().positive().default(8_000),
@@ -193,24 +185,9 @@ export const ContextConfigSchema = z.object({
 }).strict();
 export type ContextConfig = z.infer<typeof ContextConfigSchema>;
 
-export const DEFAULT_CONTEXT_CONFIG: ContextConfig = Object.freeze({
-  strategy: "minimal",
-  tokenBudget: Object.freeze({
-    includedFile: 40_000,
-    selectedSymbol: 20_000,
-    history: 10_000,
-    rule: 8_000,
-    architectureDoc: 15_000,
-    skill: 8_000,
-    total: 60_000,
-  }),
-  markerPrefix: "ctx",
-  maxHistoryEvents: 50,
-  perFileHardCap: 8_000,
-  perRuleHardCap: 2_000,
-  perArchitectureDocHardCap: 4_000,
-  perSkillHardCap: 2_000,
-});
+const defaultContextConfig = ContextConfigSchema.parse({});
+Object.freeze(defaultContextConfig.tokenBudget);
+export const DEFAULT_CONTEXT_CONFIG: ContextConfig = Object.freeze(defaultContextConfig);
 
 export const SelectedSymbolInputSchema = z.object({
   file: path,
@@ -343,51 +320,12 @@ export function selectFilesByStrategy(
   hardCap: number,
 ): IncludedFileFragment[] {
   const paths = Object.keys(fileContents).sort();
-  const chosen: IncludedFileFragment[] = [];
-  if (strategy === "minimal") {
-    if (paths[0] !== undefined) {
-      const content = fileContents[paths[0]] ?? "";
-      chosen.push({
-        kind: "included-file",
-        marker: markerFor("included-file", 0),
-        tokenEstimate: Math.min(estimateTokens(content), hardCap),
-        path: paths[0],
-        content: content.slice(0, hardCap * 4),
-      });
-    }
-    return chosen;
-  }
-  if (strategy === "balanced") {
-    const limit = Math.min(paths.length, 4);
-    for (let i = 0; i < limit; i += 1) {
-      const p = paths[i];
-      if (p === undefined) continue;
-      const content = fileContents[p] ?? "";
-      chosen.push({
-        kind: "included-file",
-        marker: markerFor("included-file", i),
-        tokenEstimate: Math.min(estimateTokens(content), hardCap),
-        path: p,
-        content: content.slice(0, hardCap * 4),
-      });
-    }
-    return chosen;
-  }
-  if (strategy === "broad" || strategy === "explicit") {
-    for (let i = 0; i < paths.length; i += 1) {
-      const p = paths[i];
-      if (p === undefined) continue;
-      const content = fileContents[p] ?? "";
-      chosen.push({
-        kind: "included-file",
-        marker: markerFor("included-file", i),
-        tokenEstimate: Math.min(estimateTokens(content), hardCap),
-        path: p,
-        content: content.slice(0, hardCap * 4),
-      });
-    }
-  }
-  return chosen;
+  const limit = strategy === "minimal" ? 1 : strategy === "balanced" ? 4 : paths.length;
+  return paths.slice(0, limit).map((path, i) => {
+    const content = (fileContents[path] ?? "").slice(0, hardCap * 4);
+    return { kind: "included-file", marker: markerFor("included-file", i),
+      tokenEstimate: estimateTokens(content), path, content };
+  });
 }
 
 export function selectSymbols(
@@ -434,23 +372,31 @@ export function selectHistory(
   }];
 }
 
+/** Rules owns applicability and priority. Context preserves every selected
+ * rule, rejecting conflicting identities or a rule that cannot fit whole.
+ * The strategy parameter remains for callers of the original public API. */
 export function selectRules(
   rules: ReadonlyArray<RuleInput>,
-  strategy: ContextStrategy,
+  _strategy: ContextStrategy,
   hardCap: number,
 ): RuleFragment[] {
   const out: RuleFragment[] = [];
-  const limit = strategy === "minimal" ? Math.min(rules.length, 3) : strategy === "balanced" ? Math.min(rules.length, 6) : rules.length;
-  for (let i = 0; i < limit; i += 1) {
-    const rule = rules[i];
-    if (rule === undefined) continue;
-    out.push({
-      kind: "rule",
-      marker: markerFor("rule", i),
-      tokenEstimate: Math.min(hardCap, estimateTokens(rule.text)),
-      ruleId: rule.ruleId,
-      text: rule.text.slice(0, hardCap * 4),
-    });
+  const seen = new Map<string, string>();
+  for (const rule of rules) {
+    const previous = seen.get(rule.ruleId);
+    if (previous !== undefined) {
+      if (previous !== rule.text) {
+        throw new ContextValidationError(`conflicting selected rule identity: ${rule.ruleId}`);
+      }
+      continue;
+    }
+    const tokenEstimate = estimateTokens(rule.text);
+    if (tokenEstimate > hardCap) {
+      throw new ContextConfigurationError(`selected rule ${rule.ruleId} exceeds per-rule budget; narrow its canonical text or revise the budget`);
+    }
+    seen.set(rule.ruleId, rule.text);
+    out.push({ kind: "rule", marker: markerFor("rule", out.length), tokenEstimate,
+      ruleId: rule.ruleId, text: rule.text });
   }
   return out;
 }
@@ -518,7 +464,7 @@ export function composeContextPack(
   ];
   const markers = fragments.map((fragment) => fragment.marker);
   const totalTokens = fragments.reduce((sum, fragment) => sum + fragment.tokenEstimate, 0);
-  return ContextPackSchema.parse({
+  const pack = ContextPackSchema.parse({
     id: `pack:${parsed.id}:${attemptId}`,
     workId: parsed.id,
     taskId,
@@ -530,6 +476,11 @@ export function composeContextPack(
     composedAt: now().toISOString(),
     markers,
   });
+  const breakdown = validateContextBudget(pack, config);
+  if (!breakdown.withinBudget) {
+    throw new ContextBudgetExceededError("selected context exceeds its budget; revise retrieval or the budget before execution", breakdown);
+  }
+  return pack;
 }
 
 export function applyContextEdit(

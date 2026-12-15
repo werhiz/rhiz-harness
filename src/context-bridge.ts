@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import type { ActorRef } from "./schemas.js";
 import type { EventLedger } from "./ledger.js";
 import {
   composeContextPack,
+  renderContextPackForWorker,
   DEFAULT_CONTEXT_CONFIG,
   type ContextCompositionOptions,
   type ContextConfig,
@@ -28,9 +30,9 @@ export interface ContextBridgeSource {
 /**
  * Compute a ContextPack for one Work and persist the selection as a
  * `context.pack-selected` event. The pack itself is returned to the
- * caller (currently Crew) which can carry it into the worker or store
- * it for replay; the event carries the identity and shape so a replay
- * can reconstruct what was selected without re-running the bridge.
+ * caller (currently Crew) to supply to the worker or retain;
+ * the event carries the content digest and shape. Replay
+ * can identify the selected bytes if the pack is retained by the host.
  */
 export class ContextBridge {
   readonly #ledger: EventLedger;
@@ -109,17 +111,7 @@ export interface ContextBridgeOptions {
   now?: () => Date;
 }
 
+/** Binds the exact serialized pack handed to the provider, not just its shape. */
 function packDigest(pack: ContextPack): string {
-  // Cheap, deterministic, content-derived identity. We hash the markers
-  // and total tokens rather than the full fragment bodies to keep the
-  // event payload bounded; full-content digests live with the pack itself.
-  const material = `${pack.markers.join("|")}::${pack.totalTokens}`;
-  // A simple FNV-1a 32-bit hash expressed in hex. Good enough for
-  // identity, not a security primitive.
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < material.length; i += 1) {
-    hash ^= material.charCodeAt(i);
-    hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
-  }
-  return `ctx-fnva1:${hash.toString(16).padStart(8, "0")}`;
+  return `sha256:${createHash("sha256").update(renderContextPackForWorker(pack)).digest("hex")}`;
 }
